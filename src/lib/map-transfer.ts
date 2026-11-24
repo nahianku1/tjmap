@@ -40,7 +40,7 @@ export interface MapImportOptions {
   targetSubAreaId?: string | null;
   /**
    * Mapping of file device ids to created ids, shared across several imports so
-   * links can reach devices created by an earlier call (e.g. other KMZ layers).
+   * links can reach devices created by an earlier call (e.g. other KML layers).
    */
   sharedIdMap?: Map<string, string>;
 }
@@ -286,9 +286,11 @@ export async function importMapTransfer(
   // Fibre IDs are unique across every link on the network; in replace mode the
   // links being deleted free their IDs for reuse.
   const currentLinkIds = new Set((current.links ?? []).map((link) => link.id));
+  const survivingLinks = (existing.links ?? current.links ?? []).filter(
+    (link) => !replacing || !currentLinkIds.has(link.id),
+  );
   const usedFibreIds = new Set(
-    (existing.links ?? current.links ?? [])
-      .filter((link) => !replacing || !currentLinkIds.has(link.id))
+    survivingLinks
       .map((link) => link.fibreId.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -426,12 +428,32 @@ export async function importMapTransfer(
 
   let links = 0;
   let skippedLinks = 0;
+  const createdSpans = new Set<string>();
   for (const link of file.links) {
     const from = endpointOf(link, 'from');
     const to = endpointOf(link, 'to');
     const fromId = from ? idMap.get(`${from.kind}:${from.id}`) : undefined;
     const toId = to ? idMap.get(`${to.kind}:${to.id}`) : undefined;
     if (!from || !to || !fromId || !toId) {
+      skippedLinks += 1;
+      continue;
+    }
+
+    // The same span drawn in two layers (or twice in one file) merges into the
+    // link that already exists instead of creating a suffixed copy.
+    const endpointKey = [fromId, toId].sort().join('|');
+    const fibreKey = link.fibreId.trim().toLowerCase();
+    const spanKey = `${endpointKey}|${fibreKey}`;
+    const isDuplicate = survivingLinks.some((existingLink) => {
+      const a = existingLink.fromTjId ?? existingLink.fromOltId ?? existingLink.fromOnuId;
+      const b = existingLink.toTjId ?? existingLink.toOltId ?? existingLink.toOnuId;
+      return (
+        Boolean(a && b) &&
+        [a, b].sort().join('|') === endpointKey &&
+        existingLink.fibreId.trim().toLowerCase() === fibreKey
+      );
+    });
+    if (createdSpans.has(spanKey) || isDuplicate) {
       skippedLinks += 1;
       continue;
     }
@@ -463,6 +485,7 @@ export async function importMapTransfer(
       })),
       path: link.path ?? [],
     });
+    createdSpans.add(spanKey);
     links += 1;
   }
 

@@ -13,11 +13,11 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import {
-  convertKmzFile,
-  type KmzDeviceCounts,
-  type KmzImportPayload,
-  type KmzLayer,
-} from '@/lib/kmz';
+  convertKmlFile,
+  type KmlDeviceCounts,
+  type KmlImportPayload,
+  type KmlLayer,
+} from '@/lib/kml';
 import { parseMapTransferFile, type MapTransferFile } from '@/lib/map-transfer';
 
 interface MapTransferDialogProps {
@@ -33,7 +33,7 @@ interface MapTransferDialogProps {
   scopeArea?: { id: string; name: string } | null;
   /** Devices currently drawn on this map, removed when replacing. */
   currentCounts: { olts: number; tjs: number; onus: number; links: number };
-  onImport: (payload: KmzImportPayload, options: { replace: boolean }) => Promise<void>;
+  onImport: (payload: KmlImportPayload, options: { replace: boolean }) => Promise<void>;
 }
 
 export function MapTransferDialog({
@@ -49,9 +49,9 @@ export function MapTransferDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [file, setFile] = useState<MapTransferFile | null>(null);
-  const [kmzCounts, setKmzCounts] = useState<KmzDeviceCounts | null>(null);
-  const [kmzLayers, setKmzLayers] = useState<KmzLayer[]>([]);
-  const [kmzWarnings, setKmzWarnings] = useState<string[]>([]);
+  const [kmlCounts, setKmlCounts] = useState<KmlDeviceCounts | null>(null);
+  const [kmlLayers, setKmlLayers] = useState<KmlLayer[]>([]);
+  const [kmlWarnings, setKmlWarnings] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [replace, setReplace] = useState(false);
@@ -60,9 +60,9 @@ export function MapTransferDialog({
     if (!open) {
       setFileName(null);
       setFile(null);
-      setKmzCounts(null);
-      setKmzLayers([]);
-      setKmzWarnings([]);
+      setKmlCounts(null);
+      setKmlLayers([]);
+      setKmlWarnings([]);
       setError(null);
       setImporting(false);
       setReplace(false);
@@ -74,20 +74,20 @@ export function MapTransferDialog({
     if (!selected) return;
     setFileName(selected.name);
     setFile(null);
-    setKmzCounts(null);
-    setKmzLayers([]);
-    setKmzWarnings([]);
+    setKmlCounts(null);
+    setKmlLayers([]);
+    setKmlWarnings([]);
     setError(null);
     try {
-      if (/\.(kmz|kml)$/i.test(selected.name)) {
-        const converted = await convertKmzFile(selected, {
+      if (/\.kml$/i.test(selected.name)) {
+        const converted = await convertKmlFile(selected, {
           area: scopeArea,
           subArea: targetSubArea ? { id: targetSubArea.id, name: targetSubArea.name } : null,
         });
         setFile(converted.file);
-        setKmzCounts(converted.counts);
-        setKmzLayers(converted.layers);
-        setKmzWarnings(converted.warnings);
+        setKmlCounts(converted.counts);
+        setKmlLayers(converted.layers);
+        setKmlWarnings(converted.warnings);
       } else {
         const text = await selected.text();
         setFile(parseMapTransferFile(text));
@@ -113,8 +113,8 @@ export function MapTransferDialog({
   const scopeLabel = targetSubArea ? 'in this sub-area' : 'on this map';
   const scopeName = targetLabel ?? 'The national map';
   // Google Earth layers become sub-areas, which only exist inside a service area.
-  const layerMode = Boolean(scopeArea) && !targetSubArea && kmzLayers.length > 0;
-  const layersBlocked = kmzLayers.length > 0 && !scopeArea && !targetSubArea;
+  const layerMode = Boolean(scopeArea) && !targetSubArea && kmlLayers.length > 0;
+  const layersBlocked = kmlLayers.length > 0 && !scopeArea && !targetSubArea;
   const mismatchMessage = !file
     ? null
     : areaMismatch
@@ -134,7 +134,7 @@ export function MapTransferDialog({
     setImporting(true);
     setError(null);
     try {
-      await onImport({ file, layers: layerMode ? kmzLayers : null }, { replace });
+      await onImport({ file, layers: layerMode ? kmlLayers : null }, { replace });
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not import this map.');
@@ -155,8 +155,8 @@ export function MapTransferDialog({
           </DialogTitle>
           <DialogDescription>
             Recreate an exported map or sub-area snapshot here — OLTs, terminal joints, ONUs and
-            every fibre link including its drawn route. Google Earth .kmz/.kml files are converted
-            on the fly: point placemarks become devices, line placemarks become fibre links.
+            every fibre link including its drawn route. Google Earth .kml files are converted on the
+            fly: point placemarks become devices, line placemarks become fibre links.
           </DialogDescription>
         </DialogHeader>
 
@@ -170,24 +170,24 @@ export function MapTransferDialog({
             htmlFor="map-transfer-file"
             className="flex cursor-pointer flex-col items-center gap-1.5 rounded-2xl border border-dashed border-primary/35 bg-primary/[0.04] px-4 py-6 text-center transition hover:border-primary/60 hover:bg-primary/[0.07]"
           >
-            {kmzCounts ? (
+            {kmlCounts ? (
               <MapIcon className="size-6 text-primary" />
             ) : (
               <FileJson className="size-6 text-primary" />
             )}
             <span className="text-[12px] font-semibold">
-              {fileName ?? 'Choose an exported map file or Google Earth file'}
+              {fileName ?? 'Choose an exported map file'}
             </span>
             <span className="text-[10px] text-muted-foreground">
               {fileName
                 ? 'Click to pick a different file'
-                : 'JSON snapshot · .json, or Google Earth .kmz / .kml'}
+                : 'JSON snapshot · .json, or Google Earth .kml'}
             </span>
             <input
               ref={inputRef}
               id="map-transfer-file"
               type="file"
-              accept="application/json,.json,application/vnd.google-earth.kmz,.kmz,application/vnd.google-earth.kml+xml,.kml"
+              accept="application/json,.json,application/vnd.google-earth.kml+xml,.kml"
               className="sr-only"
               onChange={(event) => {
                 void handleFile(event.target.files?.[0] ?? null);
@@ -197,7 +197,7 @@ export function MapTransferDialog({
 
           {file ? (
             <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3">
-              {kmzCounts ? (
+              {kmlCounts ? (
                 <>
                   <p className="text-[11px] font-semibold">Converted from Google Earth</p>
                   <p className="mt-0.5 text-[10px] text-muted-foreground">
@@ -238,11 +238,11 @@ export function MapTransferDialog({
               {layerMode ? (
                 <div className="mt-2 rounded-lg border border-emerald-500/25 bg-white/60 px-2 py-1.5 dark:bg-white/[0.04]">
                   <p className="text-[10px] font-semibold">
-                    {kmzLayers.length} Google Earth layer{kmzLayers.length === 1 ? '' : 's'} →{' '}
-                    {kmzLayers.length === 1 ? '1 sub-area' : `${kmzLayers.length} sub-areas`}
+                    {kmlLayers.length} Google Earth layer{kmlLayers.length === 1 ? '' : 's'} →{' '}
+                    {kmlLayers.length === 1 ? '1 sub-area' : `${kmlLayers.length} sub-areas`}
                   </p>
                   <ul className="mt-1 flex flex-wrap gap-1">
-                    {kmzLayers.map((layer) => (
+                    {kmlLayers.map((layer) => (
                       <li
                         key={layer.name}
                         className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9.5px]"
@@ -254,9 +254,9 @@ export function MapTransferDialog({
                   </ul>
                 </div>
               ) : null}
-              {kmzWarnings.length > 0 ? (
+              {kmlWarnings.length > 0 ? (
                 <ul className="mt-2 space-y-1">
-                  {kmzWarnings.map((warning) => (
+                  {kmlWarnings.map((warning) => (
                     <li
                       key={warning}
                       className="flex items-start gap-1.5 text-[10px] text-amber-800 dark:text-amber-200"
@@ -275,7 +275,7 @@ export function MapTransferDialog({
               <TriangleAlert className="mt-0.5 size-4 shrink-0" />
               <span>
                 Sub-areas only exist inside a service area, so this file’s{' '}
-                {kmzLayers.length === 1 ? 'layer is' : `${kmzLayers.length} layers are`} imported
+                {kmlLayers.length === 1 ? 'layer is' : `${kmlLayers.length} layers are`} imported
                 into the national map directly. Open a service area map to file each layer into its
                 own sub-area.
               </span>
@@ -327,7 +327,7 @@ export function MapTransferDialog({
           ) : null}
 
           <p className="text-[10px] leading-relaxed text-muted-foreground">
-            {kmzCounts
+            {kmlCounts
               ? layerMode
                 ? `Each Google Earth layer becomes its own sub-area, named after the layer, and that layer's devices and links are filed inside it. Existing sub-areas with the same name are reused.`
                 : `Google Earth files have no area of their own, so everything is filed into ${targetLabel ?? 'the national map'}.`
@@ -365,7 +365,7 @@ export function MapTransferDialog({
               ? 'Importing…'
               : replace
                 ? 'Replace & import'
-                : kmzCounts
+                : kmlCounts
                   ? 'Convert & import'
                   : 'Import map'}
           </Button>

@@ -139,6 +139,7 @@ interface SidebarProps {
   subAreas?: SubArea[];
   isAdmin?: boolean;
   onCreateSubArea?: () => void;
+  onDeleteAllSubAreas?: () => void;
   /** Sub-area ids whose layers are hidden on the map. */
   hiddenSubAreaIds?: string[];
   onToggleSubAreaVisibility?: (subAreaId: string, visible: boolean) => void;
@@ -172,6 +173,7 @@ export function Sidebar({
   subAreas = [],
   isAdmin = false,
   onCreateSubArea,
+  onDeleteAllSubAreas,
   hiddenSubAreaIds = [],
   onToggleSubAreaVisibility,
   onEditSubArea,
@@ -375,6 +377,25 @@ export function Sidebar({
   // type lists remain only where sub-areas do not apply (national map / empty area).
   const grouped = Boolean(areaId) && subAreas.length > 0;
   const unassignedKey = '__unassigned__';
+
+  // A search that lands inside a sub-area must reveal it: every group holding
+  // a match opens automatically instead of staying collapsed. Clearing the
+  // search folds them all back to the default collapsed state.
+  const previousQueryRef = useRef(query);
+  useEffect(() => {
+    const hadQuery = previousQueryRef.current.trim().length > 0;
+    previousQueryRef.current = query;
+    if (!query) {
+      if (hadQuery) setExpandedSubAreas([]);
+      return;
+    }
+    const matchedIds = subAreaGroups.map((group) => group.subArea.id);
+    if (unassignedCount > 0) matchedIds.push(unassignedKey);
+    setExpandedSubAreas((current) => {
+      const missing = matchedIds.filter((id) => !current.includes(id));
+      return missing.length > 0 ? [...current, ...missing] : current;
+    });
+  }, [query, subAreaGroups, unassignedCount, unassignedKey]);
 
   // The four inventory sections keep their full design; grouped mode just feeds
   // them a sub-area slice, flat mode feeds them the whole set.
@@ -774,6 +795,17 @@ export function Sidebar({
                 className="grid size-6 place-items-center rounded-md border border-white/60 bg-white/50 text-primary transition hover:border-primary/40 hover:bg-primary/10 dark:border-white/10 dark:bg-white/[0.04]"
               >
                 <Plus className="size-3" />
+              </button>
+            ) : null}
+            {isAdmin && subAreas.length > 0 && onDeleteAllSubAreas ? (
+              <button
+                type="button"
+                onClick={onDeleteAllSubAreas}
+                aria-label="Delete all sub-areas"
+                title="Delete all sub-areas"
+                className="grid size-6 place-items-center rounded-md border border-white/60 bg-white/50 text-destructive transition hover:border-destructive/40 hover:bg-destructive/10 dark:border-white/10 dark:bg-white/[0.04]"
+              >
+                <Trash2 className="size-3" />
               </button>
             ) : null}
           </div>

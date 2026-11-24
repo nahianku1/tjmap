@@ -59,7 +59,7 @@ import {
   importMapTransfer,
   mapTransferFilename,
 } from '@/lib/map-transfer';
-import type { KmzImportPayload } from '@/lib/kmz';
+import type { KmlImportPayload } from '@/lib/kml';
 import { cn, formatDistance } from '@/lib/utils';
 import { routeLengthMeters } from '@/lib/route';
 import { devicePorts } from '@/lib/device-ports';
@@ -108,7 +108,7 @@ function oltToRef(olt: Olt): LinkDeviceRef {
 /** Fits a KML folder name into the sub-area name field (2–60 characters). */
 function layerSubAreaName(raw: string): string {
   const clean = raw.replace(/\s+/g, ' ').trim();
-  const name = clean.length >= 2 ? clean : `${clean || 'KMZ'} layer`;
+  const name = clean.length >= 2 ? clean : `${clean || 'KML'} layer`;
   return name.slice(0, 60);
 }
 
@@ -224,6 +224,8 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   const [deletingSubArea, setDeletingSubArea] = useState(false);
   const [subAreaExport, setSubAreaExport] = useState<SubArea | null>(null);
   const [subAreaImport, setSubAreaImport] = useState<SubArea | null>(null);
+  const [deleteAllSubAreasOpen, setDeleteAllSubAreasOpen] = useState(false);
+  const [deletingAllSubAreas, setDeletingAllSubAreas] = useState(false);
 
   // Shortest-route planner: two endpoints (device or free map point), the cable
   // path between their snapped nodes and an optional street leg at either end.
@@ -1039,7 +1041,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   );
 
   const importMap = useCallback(
-    async (payload: KmzImportPayload, options: { replace: boolean }) => {
+    async (payload: KmlImportPayload, options: { replace: boolean }) => {
       const { file, layers } = payload;
 
       // Google Earth files imported into an area keep their layers: each folder
@@ -1081,11 +1083,12 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           }
 
           // Links come last so a line in one layer can join devices created for
-          // another layer.
-          const linkScope = await api.network();
+          // another layer. Fibre IDs are unique network-wide, so reload before
+          // each layer — links created by earlier layers must count as taken.
           for (const [index, layer] of layers.entries()) {
             if (layer.file.links.length === 0) continue;
             const subArea = targets[index];
+            const linkScope = await api.network();
             const result = await importMapTransfer(
               {
                 ...layer.file,
@@ -1186,7 +1189,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   );
 
   const importSubArea = useCallback(
-    async (payload: KmzImportPayload, options: { replace: boolean }) => {
+    async (payload: KmlImportPayload, options: { replace: boolean }) => {
       const target = subAreaImport;
       if (!target) return;
       // Codes stay unique network-wide, so conflict checks use the full inventory.
@@ -1233,6 +1236,25 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       setDeletingSubArea(false);
     }
   }, [subAreaToDelete, mutate]);
+
+  const confirmDeleteAllSubAreas = useCallback(async () => {
+    if (!areaId) return;
+    setDeletingAllSubAreas(true);
+    try {
+      const result = await api.deleteSubAreas(areaId);
+      setHiddenSubAreaIds([]);
+      setDeleteAllSubAreasOpen(false);
+      const removed = result.removed;
+      toast.success(`All ${result.subAreas} sub-area${result.subAreas === 1 ? '' : 's'} deleted`, {
+        description: `${removed.tjs} TJ · ${removed.olts} OLT · ${removed.onus} ONU · ${removed.links} link${removed.links === 1 ? '' : 's'} removed`,
+      });
+      await mutate();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : 'Could not delete the sub-areas');
+    } finally {
+      setDeletingAllSubAreas(false);
+    }
+  }, [areaId, mutate]);
 
   const handleLocationSelect = useCallback(
     (item: SearchResultItem) => {
@@ -1478,6 +1500,14 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
 
       // Only the device the user dragged changes place; everything else on the
       // map stays where it is and its spans are re-terminated onto the new spot.
+      const origin =
+        move.kind === 'tj'
+          ? tjs.find((item) => item.id === move.id)
+          : move.kind === 'olt'
+            ? olts.find((item) => item.id === move.id)
+            : onus.find((item) => item.id === move.id);
+      const dLat = origin?.lat != null ? move.lat - origin.lat : 0;
+      const dLng = origin?.lng != null ? move.lng - origin.lng : 0;
       const movedDevices = new Map<
         string,
         { kind: DeviceKind; id: string; lat: number; lng: number }
@@ -1503,7 +1533,11 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         const fromLng = from?.lng ?? link.fromLng;
         const toLat = to?.lat ?? link.toLat;
         const toLng = to?.lng ?? link.toLng;
-        const path = link.path;
+        // The drawn bends travel with the device so the whole route moves.
+        const path = link.path.map((point) => ({
+          lat: point.lat + dLat,
+          lng: point.lng + dLng,
+        }));
         return {
           ...link,
           fromLat,
@@ -1957,6 +1991,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       onToggleSubAreaVisibility={toggleSubAreaVisibility}
       onEditSubArea={setSubAreaForm}
       onDeleteSubArea={setSubAreaToDelete}
+      onDeleteAllSubAreas={() => setDeleteAllSubAreasOpen(true)}
       onExportSubArea={setSubAreaExport}
       onImportSubArea={setSubAreaImport}
     />
@@ -2476,6 +2511,16 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         confirmLabel="Delete sub-area"
         loading={deletingSubArea}
         onConfirm={confirmDeleteSubArea}
+      />
+
+      <ConfirmDialog
+        open={deleteAllSubAreasOpen}
+        onOpenChange={setDeleteAllSubAreasOpen}
+        title="Delete all sub-areas?"
+        description={`Every sub-area in ${area?.name ?? 'this area'} is removed together with every terminal joint, OLT, ONU and fibre link filed under them. Links reaching outside devices are removed too. This cannot be undone.`}
+        confirmLabel="Delete all sub-areas"
+        loading={deletingAllSubAreas}
+        onConfirm={confirmDeleteAllSubAreas}
       />
 
       <MapExportDialog

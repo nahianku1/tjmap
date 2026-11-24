@@ -1,9 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import maplibregl from 'maplibre-gl';
-import type { StyleSpecification } from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { useTheme } from 'next-themes';
 import { Cable, Loader2, X } from 'lucide-react';
 import type { DeviceKind, FibreLink, LinkPathPoint, Olt, Onu, Tj } from '@/lib/types';
@@ -128,116 +127,14 @@ interface NetworkMapProps {
   onSelectDevicesInBox?: (devices: Array<{ kind: DeviceKind; id: string }>, append?: boolean) => void;
 }
 
-const OSM_TILE_URLS = [
-  'https://a.tile.openstreetmap.org/{z}/{x}/{y}.png',
-  'https://b.tile.openstreetmap.org/{z}/{x}/{y}.png',
-  'https://c.tile.openstreetmap.org/{z}/{x}/{y}.png',
-];
-
-const EMPTY: { type: 'FeatureCollection'; features: unknown[] } = {
-  type: 'FeatureCollection',
-  features: [],
-};
-
-function samePath(a: LinkPathPoint[], b: LinkPathPoint[]): boolean {
-  return (
-    a.length === b.length &&
-    a.every(
-      (point, index) =>
-        Math.abs(point.lat - b[index].lat) < 1e-7 &&
-        Math.abs(point.lng - b[index].lng) < 1e-7,
-    )
-  );
-}
-
-const DASH_FRAMES: number[][] = [
-  [0.5, 4],
-  [1, 4],
-  [1.5, 4],
-  [2, 4],
-  [2.5, 4],
-  [3, 4],
-  [3.5, 4],
-  [4, 4],
-];
-
-function getOsmStyle(dark: boolean): StyleSpecification {
-  return {
-    version: 8,
-    name: 'OpenStreetMap',
-    sources: {
-      'osm-tiles': {
-        type: 'raster',
-        tiles: OSM_TILE_URLS,
-        tileSize: 256,
-        maxzoom: 19,
-        attribution: '',
-      },
-    },
-    layers: [
-      {
-        id: 'osm-tiles-layer',
-        type: 'raster',
-        source: 'osm-tiles',
-        minzoom: 0,
-        // Keep the layer visible past the source's native tile level (it
-        // overzooms) so deep zooms never drop the base map to a black canvas.
-        maxzoom: 24,
-        paint: dark
-          ? {
-              'raster-brightness-min': 0.08,
-              'raster-brightness-max': 0.72,
-              'raster-contrast': 0.3,
-              'raster-saturation': -0.7,
-            }
-          : {
-              'raster-saturation': 0.05,
-              'raster-contrast': 0.05,
-            },
-      },
-    ],
-  };
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => {
-    switch (character) {
-      case '&':
-        return '&amp;';
-      case '<':
-        return '&lt;';
-      case '>':
-        return '&gt;';
-      case '"':
-        return '&quot;';
-      default:
-        return '&#39;';
-    }
-  });
-}
-
-function linksToGeoJson(
-  links: FibreLink[],
-  lanes: Map<string, { offset: number; stagger: number }> = new Map(),
-) {
-  return {
-    type: 'FeatureCollection' as const,
-    features: links.map((link) => ({
-      type: 'Feature' as const,
-      properties: {
-        id: link.id,
-        fibreId: link.fibreId,
-        status: link.status,
-        color: link.color ?? null,
-        offset: lanes.get(link.id)?.offset ?? 0,
-      },
-      geometry: {
-        type: 'LineString' as const,
-        coordinates: routeCoordinates(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path),
-      },
-    })),
-  };
-}
+const TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_ATTRIBUTION = '© OpenStreetMap contributors';
+const MAX_BOUNDS = L.latLngBounds([
+  [18.2, 84.5],
+  [28.6, 96.5],
+]);
+/** Screen-space grab radius for link hit-testing, in pixels. */
+const HIT_RADIUS_PX = 12;
 
 const PARALLEL_LINK_GAP_PX = 7;
 const PARALLEL_LABEL_GAP_PX = 40;
@@ -295,393 +192,100 @@ function linkParallelLanes(links: FibreLink[]): Map<string, LinkLane> {
   return lanes;
 }
 
-function draftToGeoJson(path: LinkPathPoint[], cursor: { lng: number; lat: number } | null) {
-  const coordinates: [number, number][] = path.map(
-    (point): [number, number] => [point.lng, point.lat],
+function samePath(a: LinkPathPoint[], b: LinkPathPoint[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (point, index) =>
+        Math.abs(point.lat - b[index].lat) < 1e-7 &&
+        Math.abs(point.lng - b[index].lng) < 1e-7,
+    )
   );
-  if (cursor && coordinates.length > 0) coordinates.push([cursor.lng, cursor.lat]);
-  if (coordinates.length < 2) return EMPTY;
-  return {
-    type: 'FeatureCollection' as const,
-    features: [
-      {
-        type: 'Feature' as const,
-        properties: {},
-        geometry: { type: 'LineString' as const, coordinates },
-      },
-    ],
-  };
 }
 
-function syncDraftData(
-  map: maplibregl.Map,
-  path: LinkPathPoint[],
-  cursor: { lng: number; lat: number } | null,
-) {
-  const source = map.getSource('draft-path') as maplibregl.GeoJSONSource | undefined;
-  source?.setData(draftToGeoJson(path, cursor) as never);
-}
-
-function measureGeoJson(
-  points: LinkPathPoint[],
-  cursor: { lng: number; lat: number } | null,
-  mode: MeasureMode,
-) {
-  if (points.length === 0) return { line: EMPTY, fill: EMPTY };
-  const base: [number, number][] = points.map(
-    (point): [number, number] => [point.lng, point.lat],
+/** Route as Leaflet [lat, lng] pairs. */
+function linkRouteLatLngs(link: FibreLink): [number, number][] {
+  return routeCoordinates(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path).map(
+    ([lng, lat]) => [lat, lng] as [number, number],
   );
-  const last = base[base.length - 1];
-  const preview: [number, number][] =
-    cursor && (Math.abs(cursor.lng - last[0]) > 1e-12 || Math.abs(cursor.lat - last[1]) > 1e-12)
-      ? [...base, [cursor.lng, cursor.lat] as [number, number]]
-      : base;
-
-  const closed = mode === 'area' && preview.length >= 3;
-  const ring = closed ? [...preview, preview[0]] : preview;
-
-  return {
-    line:
-      ring.length >= 2
-        ? {
-            type: 'FeatureCollection' as const,
-            features: [
-              {
-                type: 'Feature' as const,
-                properties: {},
-                geometry: { type: 'LineString' as const, coordinates: ring },
-              },
-            ],
-          }
-        : EMPTY,
-    fill: closed
-      ? {
-          type: 'FeatureCollection' as const,
-          features: [
-            {
-              type: 'Feature' as const,
-              properties: {},
-              geometry: { type: 'Polygon' as const, coordinates: [ring] },
-            },
-          ],
-        }
-      : EMPTY,
-  };
 }
 
-function syncMeasureData(
-  map: maplibregl.Map,
-  points: LinkPathPoint[],
-  cursor: { lng: number; lat: number } | null,
-  mode: MeasureMode,
-) {
-  const data = measureGeoJson(points, cursor, mode);
-  const line = map.getSource('measure-line') as maplibregl.GeoJSONSource | undefined;
-  line?.setData(data.line as never);
-  const fill = map.getSource('measure-fill') as maplibregl.GeoJSONSource | undefined;
-  fill?.setData(data.fill as never);
+/**
+ * Leaflet has no per-feature line offset, so parallel-link lanes are baked into
+ * the geometry: each vertex is shifted perpendicular to the route by the lane's
+ * pixel offset, converted to metres at the current zoom.
+ */
+function offsetRouteLatLngs(
+  map: L.Map,
+  coords: [number, number][],
+  offsetPx: number,
+): [number, number][] {
+  if (!offsetPx || coords.length < 2) return coords;
+  const zoom = map.getZoom();
+  const lat0 = coords[0][0];
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+  const metersPerPx = (156543.03392 * cosLat) / Math.pow(2, zoom);
+  const offsetM = offsetPx * metersPerPx;
+  const mxPerDeg = 111319.490793 * cosLat;
+  const myPerDeg = 111319.490793;
+
+  const pts = coords.map(([lat, lng]) => [lng * mxPerDeg, lat * myPerDeg] as const);
+  const shifted = pts.map((point, index) => {
+    const prev = pts[Math.max(0, index - 1)];
+    const next = pts[Math.min(pts.length - 1, index + 1)];
+    const dx = next[0] - prev[0];
+    const dy = next[1] - prev[1];
+    const len = Math.hypot(dx, dy) || 1;
+    // Perpendicular unit normal (-dy, dx) / len.
+    return [point[0] - (dy / len) * offsetM, point[1] + (dx / len) * offsetM] as const;
+  });
+  return shifted.map(([x, y]) => [y / myPerDeg, x / mxPerDeg] as [number, number]);
 }
 
-function addNetworkLayers(map: maplibregl.Map, dark: boolean) {
-  if (!map.getSource('links')) {
-    map.addSource('links', { type: 'geojson', data: EMPTY as never });
-  }
-  if (!map.getSource('selected-link')) {
-    map.addSource('selected-link', { type: 'geojson', data: EMPTY as never });
-  }
-  if (!map.getSource('draft-path')) {
-    map.addSource('draft-path', { type: 'geojson', data: EMPTY as never });
-  }
-  if (!map.getSource('measure-fill')) {
-    map.addSource('measure-fill', { type: 'geojson', data: EMPTY as never });
-  }
-  if (!map.getSource('measure-line')) {
-    map.addSource('measure-line', { type: 'geojson', data: EMPTY as never });
-  }
-  if (!map.getSource('route-links')) {
-    map.addSource('route-links', { type: 'geojson', data: EMPTY as never });
-  }
-  if (!map.getSource('route-drop')) {
-    map.addSource('route-drop', { type: 'geojson', data: EMPTY as never });
-  }
-
-  if (!map.getLayer('links-glow')) {
-    map.addLayer({
-      id: 'links-glow',
-      type: 'line',
-      source: 'links',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': [
-          'case',
-          ['==', ['get', 'status'], 'cut'],
-          dark ? '#fb7185' : '#e11d48',
-          ['case', ['!=', ['get', 'color'], null], ['get', 'color'], '#000000'],
-        ] as never,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 4, 5, 10, 8, 15, 11] as never,
-        'line-blur': 7,
-        'line-opacity': dark ? 0.35 : 0.18,
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  } else {
-    map.setPaintProperty(
-      'links-glow',
-      'line-color',
-      [
-        'case',
-        ['==', ['get', 'status'], 'cut'],
-        dark ? '#fb7185' : '#e11d48',
-        ['case', ['!=', ['get', 'color'], null], ['get', 'color'], '#000000'],
-      ] as never,
-    );
-    map.setPaintProperty('links-glow', 'line-opacity', dark ? 0.35 : 0.18);
-  }
-
-  if (!map.getLayer('links-base')) {
-    map.addLayer({
-      id: 'links-base',
-      type: 'line',
-      source: 'links',
-      filter: ['==', ['get', 'status'], 'active'],
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': ['case', ['!=', ['get', 'color'], null], ['get', 'color'], '#000000'] as never,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1.2, 10, 2, 15, 3] as never,
-        'line-opacity': 0.95,
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  } else {
-    map.setPaintProperty(
-      'links-base',
-      'line-color',
-      ['case', ['!=', ['get', 'color'], null], ['get', 'color'], '#000000'] as never,
-    );
-    map.setPaintProperty('links-base', 'line-opacity', 0.95);
-  }
-
-  if (!map.getLayer('links-cut')) {
-    map.addLayer({
-      id: 'links-cut',
-      type: 'line',
-      source: 'links',
-      filter: ['==', ['get', 'status'], 'cut'],
-      layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: {
-        'line-color': dark ? '#fb7185' : '#dc2626',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1.4, 10, 2.2, 15, 3.2] as never,
-        'line-dasharray': [2.2, 1.7],
-        'line-opacity': 0.95,
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  }
-
-  if (!map.getLayer('links-flow')) {
-    map.addLayer({
-      id: 'links-flow',
-      type: 'line',
-      source: 'links',
-      filter: ['==', ['get', 'status'], 'active'],
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': ['case', ['!=', ['get', 'color'], null], ['get', 'color'], '#67e8f9'] as never,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 1.5] as never,
-        'line-opacity': 0.85,
-        'line-dasharray': [1, 5],
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  } else {
-    map.setPaintProperty(
-      'links-flow',
-      'line-color',
-      ['case', ['!=', ['get', 'color'], null], ['get', 'color'], '#67e8f9'] as never,
-    );
-    map.setPaintProperty('links-flow', 'line-opacity', 0.85);
-  }
-
-  if (!map.getLayer('links-hit')) {
-    map.addLayer({
-      id: 'links-hit',
-      type: 'line',
-      source: 'links',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#ffffff',
-        'line-width': 20,
-        'line-opacity': 0.001,
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  }
-
-  if (!map.getLayer('draft-path-glow')) {
-    map.addLayer({
-      id: 'draft-path-glow',
-      type: 'line',
-      source: 'draft-path',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#000000',
-        'line-width': 10,
-        'line-blur': 6,
-        'line-opacity': 0.25,
-      },
-    });
-  } else {
-    map.setPaintProperty('draft-path-glow', 'line-color', '#000000');
-    map.setPaintProperty('draft-path-glow', 'line-opacity', 0.25);
-  }
-
-  if (!map.getLayer('draft-path')) {
-    map.addLayer({
-      id: 'draft-path',
-      type: 'line',
-      source: 'draft-path',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#000000',
-        'line-width': 3,
-        'line-dasharray': [1.6, 1.2],
-        'line-opacity': 0.95,
-      },
-    });
-  } else {
-    map.setPaintProperty('draft-path', 'line-color', '#000000');
-    map.setPaintProperty('draft-path', 'line-opacity', 0.95);
-  }
-
-  if (!map.getLayer('measure-fill')) {
-    map.addLayer({
-      id: 'measure-fill',
-      type: 'fill',
-      source: 'measure-fill',
-      paint: {
-        'fill-color': '#000000',
-        'fill-opacity': 0.12,
-      },
-    });
-  } else {
-    map.setPaintProperty('measure-fill', 'fill-color', '#000000');
-    map.setPaintProperty('measure-fill', 'fill-opacity', 0.12);
-  }
-
-  if (!map.getLayer('measure-line')) {
-    map.addLayer({
-      id: 'measure-line',
-      type: 'line',
-      source: 'measure-line',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#000000',
-        'line-width': 2.2,
-        'line-dasharray': [2, 1.4],
-      },
-    });
-  } else {
-    map.setPaintProperty('measure-line', 'line-color', '#000000');
-  }
-
-  if (!map.getLayer('links-selected')) {
-    map.addLayer({
-      id: 'links-selected',
-      type: 'line',
-      source: 'selected-link',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#f8fafc',
-        'line-width': 3.2,
-        'line-opacity': 0.9,
-        'line-blur': 1.2,
-        'line-dasharray': [2.2, 1.6],
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  }
-
-  // Shortest-route highlight sits above every cable layer.
-  if (!map.getLayer('route-links-glow')) {
-    map.addLayer({
-      id: 'route-links-glow',
-      type: 'line',
-      source: 'route-links',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#f59e0b',
-        'line-width': 11,
-        'line-blur': 6,
-        'line-opacity': 0.4,
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  }
-  if (!map.getLayer('route-links')) {
-    map.addLayer({
-      id: 'route-links',
-      type: 'line',
-      source: 'route-links',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#fbbf24',
-        'line-width': ['interpolate', ['linear'], ['zoom'], 4, 3.4, 10, 4.6, 15, 6] as never,
-        'line-opacity': 0.95,
-        'line-offset': ['get', 'offset'] as never,
-      },
-    });
-  }
-  if (!map.getLayer('route-drop')) {
-    map.addLayer({
-      id: 'route-drop',
-      type: 'line',
-      source: 'route-drop',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': '#f59e0b',
-        'line-width': 2.4,
-        'line-dasharray': [1.1, 1.6],
-        'line-opacity': 0.9,
-      },
-    });
-  }
+function linkRouteWithLane(
+  map: L.Map,
+  link: FibreLink,
+  lanes: Map<string, LinkLane>,
+): [number, number][] {
+  const coords = linkRouteLatLngs(link);
+  const lane = lanes.get(link.id);
+  return lane?.offset ? offsetRouteLatLngs(map, coords, lane.offset) : coords;
 }
 
-function syncLinkData(map: maplibregl.Map, links: FibreLink[], selectedLinkId: string | null) {
-  // Lanes are computed across every link so the selected overlay keeps the
-  // same parallel lane as its own line.
-  const lanes = linkParallelLanes(links);
-  const source = map.getSource('links') as maplibregl.GeoJSONSource | undefined;
-  source?.setData(linksToGeoJson(links, lanes) as never);
-
-  const selectedSource = map.getSource('selected-link') as maplibregl.GeoJSONSource | undefined;
-  const selected = links.filter((link) => link.id === selectedLinkId);
-  selectedSource?.setData(linksToGeoJson(selected, lanes) as never);
+/** Piecewise-linear width matching the old MapLibre zoom stops. */
+function zoomWidth(zoom: number, stops: [number, number][]): number {
+  if (zoom <= stops[0][0]) return stops[0][1];
+  for (let index = 1; index < stops.length; index += 1) {
+    const [z1, w1] = stops[index - 1];
+    const [z2, w2] = stops[index];
+    if (zoom <= z2) {
+      const t = (zoom - z1) / (z2 - z1);
+      return w1 + (w2 - w1) * t;
+    }
+  }
+  return stops[stops.length - 1][1];
 }
 
-function syncRouteData(
-  map: maplibregl.Map,
-  links: FibreLink[],
-  overlay: MapRouteOverlay | null,
-) {
-  const lanes = linkParallelLanes(links);
-  const routeSource = map.getSource('route-links') as maplibregl.GeoJSONSource | undefined;
-  const routeLinks = overlay
-    ? links.filter((link) => overlay.linkIds.includes(link.id))
-    : [];
-  routeSource?.setData(linksToGeoJson(routeLinks, lanes) as never);
+function linkBaseColor(link: FibreLink, dark: boolean): string {
+  if (link.status === 'cut') return dark ? '#fb7185' : '#dc2626';
+  return link.color ?? '#000000';
+}
 
-  const dropSource = map.getSource('route-drop') as maplibregl.GeoJSONSource | undefined;
-  const dropFeatures = (overlay?.drops ?? [])
-    .filter((drop) => drop.coordinates.length > 1)
-    .map((drop) => ({
-      type: 'Feature' as const,
-      properties: {},
-      geometry: { type: 'LineString' as const, coordinates: drop.coordinates },
-    }));
-  dropSource?.setData(
-    (dropFeatures.length ? { type: 'FeatureCollection', features: dropFeatures } : EMPTY) as never,
-  );
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    switch (character) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      default:
+        return '&#39;';
+    }
+  });
 }
 
 /** Lucide-style icon markup shared by the device pins. */
@@ -734,6 +338,66 @@ function buildOltMarkerContent(olt: Olt): string {
   `;
 }
 
+type MarkerAnchor = 'center' | 'bottom';
+
+interface MarkerEntry {
+  marker: L.Marker;
+  /** The content element inside the icon wrapper (button/div). */
+  el: HTMLElement;
+  /** The anchor wrapper — carries pixel offsets for labels. */
+  wrap: HTMLElement;
+}
+
+/** Wraps content so the marker's visual anchor lands on the coordinate. */
+function markerIcon(content: HTMLElement, anchor: MarkerAnchor): L.DivIcon {
+  const wrap = document.createElement('div');
+  wrap.className = anchor === 'bottom' ? 'mk-bottom' : 'mk-center';
+  wrap.appendChild(content);
+  return L.divIcon({
+    html: wrap,
+    className: '',
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+}
+
+function makeMarker(
+  map: L.Map,
+  lat: number,
+  lng: number,
+  content: HTMLElement,
+  anchor: MarkerAnchor = 'center',
+  draggable = false,
+): MarkerEntry {
+  const icon = markerIcon(content, anchor);
+  const marker = L.marker([lat, lng], { icon, draggable, keyboard: false });
+  marker.addTo(map);
+  return { marker, el: content, wrap: icon.options.html as HTMLElement };
+}
+
+interface LinkLayerSet {
+  link: FibreLink;
+  view: number;
+  styleKey: string;
+  glow: L.Polyline;
+  line: L.Polyline;
+  flow: L.Polyline;
+}
+
+interface LayerGroups {
+  glow: L.FeatureGroup;
+  lines: L.FeatureGroup;
+  flow: L.FeatureGroup;
+  draftGlow: L.Polyline;
+  draft: L.Polyline;
+  measureArea: L.FeatureGroup;
+  measureLine: L.Polyline;
+  selected: L.FeatureGroup;
+  routeGlow: L.FeatureGroup;
+  route: L.FeatureGroup;
+  drop: L.FeatureGroup;
+}
+
 export function NetworkMap({
   tjs,
   links,
@@ -779,7 +443,7 @@ export function NetworkMap({
   onSelectDevicesInBox,
 }: NetworkMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
   const [selectionBox, setSelectionBox] = useState<{
     startX: number;
     startY: number;
@@ -788,25 +452,22 @@ export function NetworkMap({
   } | null>(null);
   const devicesRef = useRef({ tjs, olts, onus });
   devicesRef.current = { tjs, olts, onus };
-  const markerRef = useRef<Map<string, maplibregl.Marker>>(new Map());
-  const oltMarkerRef = useRef<Map<string, maplibregl.Marker>>(new Map());
-  const onuMarkerRef = useRef<Map<string, maplibregl.Marker>>(new Map());
-  const labelRef = useRef<Map<string, maplibregl.Marker>>(new Map());
-  const bendMarkerRef = useRef<maplibregl.Marker[]>([]);
-  const routeMarkerRef = useRef<maplibregl.Marker[]>([]);
+  const markerRef = useRef<Map<string, MarkerEntry>>(new Map());
+  const oltMarkerRef = useRef<Map<string, MarkerEntry>>(new Map());
+  const onuMarkerRef = useRef<Map<string, MarkerEntry>>(new Map());
+  const labelRef = useRef<Map<string, MarkerEntry>>(new Map());
+  const bendMarkerRef = useRef<L.Marker[]>([]);
+  const routeMarkerRef = useRef<L.Marker[]>([]);
   const drawCursorRef = useRef<{ lng: number; lat: number } | null>(null);
-  const pinnedMarkerRef = useRef<maplibregl.Marker | null>(null);
-  const routeStartMarkerRef = useRef<maplibregl.Marker | null>(null);
-  const routeTargetMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const pinnedMarkerRef = useRef<L.Marker | null>(null);
+  const routeStartMarkerRef = useRef<L.Marker | null>(null);
+  const routeTargetMarkerRef = useRef<L.Marker | null>(null);
   const routeOverlayRef = useRef<MapRouteOverlay | null>(routeOverlay);
   const { resolvedTheme } = useTheme();
   const [ready, setReady] = useState(false);
-  const [styleVersion, setStyleVersion] = useState(0);
+  const [zoomVersion, setZoomVersion] = useState(0);
   const [connectAnchor, setConnectAnchor] = useState<{ x: number; y: number } | null>(null);
 
-  const themeRef = useRef(resolvedTheme);
-  const appliedThemeRef = useRef<string | null>(null);
-  const darkLayersRef = useRef(resolvedTheme !== 'light');
   const modeRef = useRef<MapMode>(mode);
   const linksRef = useRef(links);
   const selectedLinkRef = useRef(selectedLinkId);
@@ -816,6 +477,16 @@ export function NetworkMap({
   moveCallbacks.current = { onMoveDevice, onMoveLinkPath };
   const canMoveRef = useRef(canMoveDevices);
   canMoveRef.current = canMoveDevices;
+  const groupsRef = useRef<LayerGroups | null>(null);
+  const linkSetsRef = useRef<Map<string, LinkLayerSet>>(new Map());
+  const selectedLineRef = useRef<L.Polyline | null>(null);
+  const projCacheRef = useRef(
+    new Map<string, { link: FibreLink; view: number; pts: L.Point[] }>(),
+  );
+  const zoomVersionRef = useRef(0);
+  const resolvedThemeRef = useRef(resolvedTheme);
+  zoomVersionRef.current = zoomVersion;
+  resolvedThemeRef.current = resolvedTheme ?? 'light';
   const [dragging, setDragging] = useState<{
     kind: 'tj' | 'olt' | 'onu';
     id: string;
@@ -833,6 +504,8 @@ export function NetworkMap({
     currentPath: LinkPathPoint[];
     moved: boolean;
   } | null>(null);
+  /** Set on marker dragend so the trailing click does not add a point. */
+  const justDraggedRef = useRef(false);
 
   // Link endpoints are derived from the live device records rather than trusting
   // the link's stored endpoint coordinates, so a moved device can never leave its
@@ -916,6 +589,8 @@ export function NetworkMap({
       };
     });
   }, [links, tjs, olts, onus, dragging, linkPathPreview]);
+  const viewLinksRef = useRef(viewLinks);
+  viewLinksRef.current = viewLinks;
 
   // Release the overlay once the saved device arrives at the dragged position.
   useEffect(() => {
@@ -961,8 +636,8 @@ export function NetworkMap({
   const measureModeRef = useRef<MeasureMode>(measureMode);
   const measurePointsRef = useRef(measurePoints);
   const measureCursorRef = useRef<{ lng: number; lat: number } | null>(null);
-  const measureVertexRef = useRef<maplibregl.Marker[]>([]);
-  const measureLabelRef = useRef<maplibregl.Marker[]>([]);
+  const measureVertexRef = useRef<L.Marker[]>([]);
+  const measureLabelRef = useRef<L.Marker[]>([]);
   measureModeRef.current = measureMode;
   measurePointsRef.current = measurePoints;
   const canDragDevice = canMoveDevices && mode === 'idle' && measureMode === 'none';
@@ -1075,80 +750,141 @@ export function NetworkMap({
     }
   }
 
+  /**
+   * Closest link route to a container point, in pixels. Cached per link per
+   * view so mousemove hit-tests stay cheap.
+   */
+  function nearestLinkAtPoint(
+    map: L.Map,
+    point: L.Point,
+    view: number,
+  ): { id: string; distance: number } | null {
+    const cache = projCacheRef.current;
+    if (cache.size > 4000) cache.clear();
+    let best: { id: string; distance: number } | null = null;
+
+    const distToSegment = (
+      px: number,
+      py: number,
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+    ) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+      const cx = ax + t * dx;
+      const cy = ay + t * dy;
+      return Math.hypot(px - cx, py - cy);
+    };
+
+    for (const link of linksRef.current) {
+      const coords = routeCoordinates(
+        link.fromLat,
+        link.fromLng,
+        link.toLat,
+        link.toLng,
+        link.path,
+      );
+      let entry = cache.get(link.id);
+      if (!entry || entry.link !== link || entry.view !== view) {
+        entry = {
+          link,
+          view,
+          pts: coords.map(([lng, lat]) => map.latLngToContainerPoint([lat, lng])),
+        };
+        cache.set(link.id, entry);
+      }
+      const projected = entry.pts;
+      let min = Infinity;
+      for (let index = 1; index < projected.length; index += 1) {
+        const a = projected[index - 1];
+        const b = projected[index];
+        const d = distToSegment(point.x, point.y, a.x, a.y, b.x, b.y);
+        if (d < min) min = d;
+      }
+      if (min < HIT_RADIUS_PX && (!best || min < best.distance)) {
+        best = { id: link.id, distance: min };
+      }
+    }
+    return best;
+  }
+
   useEffect(() => {
     if (!containerRef.current) return;
 
     let disposed = false;
-    const initialDark = themeRef.current !== 'light';
-    appliedThemeRef.current = initialDark ? 'dark' : 'light';
-
     const savedView = loadSavedView();
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: getOsmStyle(initialDark),
-      center: [savedView?.lng ?? 90.28, savedView?.lat ?? 23.75],
+    const map = L.map(containerRef.current, {
+      center: savedView ? ([savedView.lat, savedView.lng] as L.LatLngExpression) : ([23.75, 90.28] as L.LatLngExpression),
       zoom: savedView?.zoom ?? 6.3,
       minZoom: 5,
       maxZoom: 20,
-      maxBounds: [
-        [84.5, 18.2],
-        [96.5, 28.6],
-      ],
-      attributionControl: false,
-      dragRotate: false,
+      maxBounds: MAX_BOUNDS,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      attributionControl: true,
       boxZoom: false,
+      preferCanvas: true,
+      keyboard: true,
     });
 
+    L.tileLayer(TILE_URL, {
+      subdomains: 'abc',
+      // OSM tiles only exist to z19; maxNativeZoom caps requests there while
+      // Leaflet keeps overzooming the imagery instead of blanking the map.
+      maxNativeZoom: 19,
+      maxZoom: 20,
+      attribution: TILE_ATTRIBUTION,
+    }).addTo(map);
+
+    map.attributionControl?.setPrefix(false);
     mapRef.current = map;
     if (process.env.NODE_ENV !== 'production') {
-      (window as unknown as { __fibreMap?: maplibregl.Map }).__fibreMap = map;
+      (window as unknown as { __fibreMap?: L.Map }).__fibreMap = map;
     }
+
     const resizeMap = () => {
       try {
-        map.resize();
+        map.invalidateSize();
       } catch {
         // Map torn down mid-resize.
       }
     };
     const rafId = requestAnimationFrame(resizeMap);
     window.addEventListener('resize', resizeMap);
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    // Every style (initial OSM raster, theme swap)
-    // drops custom layers, so re-attach the network overlay each time.
-    map.on('style.load', () => {
-      if (disposed) return;
-      try {
-        addNetworkLayers(map, darkLayersRef.current);
-        syncLinkData(map, linksRef.current, selectedLinkRef.current);
-        syncRouteData(map, linksRef.current, routeOverlayRef.current);
-        syncDraftData(map, drawPathRef.current, null);
-        syncMeasureData(map, measurePointsRef.current, null, measureRenderModeRef.current);
-      } catch (error) {
-        console.warn('[FibreAtlas] overlay layers failed to attach', error);
-      }
-      setStyleVersion((version) => version + 1);
-      setReady(true);
-    });
+    // Vector overlay groups, bottom to top — same stacking as the old GL layers.
+    const groups: LayerGroups = {
+      glow: L.featureGroup().addTo(map),
+      lines: L.featureGroup().addTo(map),
+      flow: L.featureGroup().addTo(map),
+      draftGlow: L.polyline([], { interactive: false }).addTo(map),
+      draft: L.polyline([], { interactive: false }).addTo(map),
+      measureArea: L.featureGroup().addTo(map),
+      measureLine: L.polyline([], { interactive: false }).addTo(map),
+      selected: L.featureGroup().addTo(map),
+      routeGlow: L.featureGroup().addTo(map),
+      route: L.featureGroup().addTo(map),
+      drop: L.featureGroup().addTo(map),
+    };
+    groupsRef.current = groups;
 
-    map.on('load', () => {
+    // Leaflet's 'load' event waits for every visible tile image; a slow or
+    // blocked tile request would leave the loader up forever. The map is
+    // usable as soon as it exists, so reveal it on the next frame instead.
+    const readyRaf = requestAnimationFrame(() => {
       if (disposed) return;
       resizeMap();
-      try {
-        addNetworkLayers(map, darkLayersRef.current);
-        syncLinkData(map, linksRef.current, selectedLinkRef.current);
-        syncRouteData(map, linksRef.current, routeOverlayRef.current);
-        syncDraftData(map, drawPathRef.current, null);
-        syncMeasureData(map, measurePointsRef.current, null, measureRenderModeRef.current);
-      } catch (error) {
-        console.warn('[FibreAtlas] overlay layers failed to attach', error);
-      }
       setReady(true);
     });
 
     map.on('error', (event) => {
-      if (!disposed) console.warn('[FibreAtlas] map warning', event.error?.message ?? event);
+      if (!disposed) console.warn('[FibreAtlas] map warning', (event as L.ErrorEvent).message ?? event);
     });
 
     // Remember the last view so it survives page refreshes.
@@ -1157,28 +893,35 @@ export function NetworkMap({
       if (saveThrottle) clearTimeout(saveThrottle);
       saveThrottle = setTimeout(() => {
         const c = map.getCenter();
-        const z = map.getZoom();
-        saveView(c.lng, c.lat, z);
+        saveView(c.lng, c.lat, map.getZoom());
       }, 400);
     };
     map.on('moveend', onViewChange);
-    map.on('zoomend', onViewChange);
+    map.on('zoomend', () => {
+      onViewChange();
+      setZoomVersion((version) => version + 1);
+    });
 
     map.on('click', (event) => {
+      if (justDraggedRef.current) {
+        justDraggedRef.current = false;
+        return;
+      }
+      const point = { lng: event.latlng.lng, lat: event.latlng.lat };
       if (measureModeRef.current !== 'none') {
-        appendMeasureRef.current({ lng: event.lngLat.lng, lat: event.lngLat.lat });
+        appendMeasureRef.current(point);
         return;
       }
       if (modeRef.current === 'draw-link') {
-        drawCallbacks.current.onDrawPoint?.({ lng: event.lngLat.lng, lat: event.lngLat.lat });
+        drawCallbacks.current.onDrawPoint?.(point);
         return;
       }
       if (modeRef.current === 'connect') {
-        drawCallbacks.current.onDrawPoint?.({ lng: event.lngLat.lng, lat: event.lngLat.lat });
+        drawCallbacks.current.onDrawPoint?.(point);
         return;
       }
       if (modeRef.current === 'route') {
-        callbacks.current.onMapClick({ lng: event.lngLat.lng, lat: event.lngLat.lat });
+        callbacks.current.onMapClick(point);
         return;
       }
       if (
@@ -1187,17 +930,13 @@ export function NetworkMap({
         modeRef.current === 'add-olt' ||
         modeRef.current === 'add-onu'
       ) {
-        callbacks.current.onMapClick({ lng: event.lngLat.lng, lat: event.lngLat.lat });
+        callbacks.current.onMapClick(point);
         return;
       }
-      const layers = map.getLayer('links-hit') ? ['links-hit'] : [];
-      if (layers.length > 0) {
-        const hits = map.queryRenderedFeatures(event.point, { layers });
-        const id = hits[0]?.properties?.id;
-        if (id) {
-          callbacks.current.onSelectLink(String(id));
-          return;
-        }
+      const hit = nearestLinkAtPoint(map, event.containerPoint, zoomVersionRef.current);
+      if (hit) {
+        callbacks.current.onSelectLink(hit.id);
+        return;
       }
       callbacks.current.onBackgroundClick();
     });
@@ -1216,11 +955,12 @@ export function NetworkMap({
     map.on('mousedown', (event) => {
       if (modeRef.current !== 'idle' || measureModeRef.current !== 'none') return;
       if (!canMoveRef.current) return;
-      if (!map.getLayer('links-hit')) return;
-      const hits = map.queryRenderedFeatures(event.point, { layers: ['links-hit'] });
-      const id = hits[0]?.properties?.id;
-      if (!id) return;
-      const link = linksRef.current.find((item) => item.id === String(id));
+      // Don't steal the press from a device marker being dragged.
+      const target = event.originalEvent.target as HTMLElement | null;
+      if (target?.closest('.leaflet-marker-icon')) return;
+      const hit = nearestLinkAtPoint(map, event.containerPoint, zoomVersionRef.current);
+      if (!hit) return;
+      const link = linksRef.current.find((item) => item.id === hit.id);
       if (!link) return;
       const originalPath = (link.path ?? []).map((point) => ({
         lat: point.lat,
@@ -1228,21 +968,21 @@ export function NetworkMap({
       }));
       linkDragRef.current = {
         id: link.id,
-        start: { lng: event.lngLat.lng, lat: event.lngLat.lat },
+        start: { lng: event.latlng.lng, lat: event.latlng.lat },
         originalPath,
         currentPath: originalPath,
         moved: false,
       };
-      map.dragPan.disable();
-      map.getCanvas().style.cursor = 'grabbing';
+      map.dragging.disable();
+      map.getContainer().style.cursor = 'grabbing';
     });
 
     const finishLinkDrag = () => {
       const drag = linkDragRef.current;
       if (!drag) return;
       linkDragRef.current = null;
-      map.dragPan.enable();
-      map.getCanvas().style.cursor = '';
+      map.dragging.enable();
+      map.getContainer().style.cursor = '';
       if (!drag.moved) {
         setLinkPathPreview(null);
         return;
@@ -1263,13 +1003,13 @@ export function NetworkMap({
     let boxSelectStart: { x: number; y: number } | null = null;
     let boxSelectMoved = false;
 
-    const handleBoxSelectMouseDown = (event: maplibregl.MapMouseEvent) => {
+    const handleBoxSelectMouseDown = (event: L.LeafletMouseEvent) => {
       const isSelectMode = modeRef.current === 'select';
       const isShift = event.originalEvent.shiftKey;
       if (!isSelectMode && !isShift) return;
 
-      map.dragPan.disable();
-      boxSelectStart = { x: event.point.x, y: event.point.y };
+      map.dragging.disable();
+      boxSelectStart = { x: event.containerPoint.x, y: event.containerPoint.y };
       boxSelectMoved = false;
     };
     map.on('mousedown', handleBoxSelectMouseDown);
@@ -1279,7 +1019,7 @@ export function NetworkMap({
       const start = boxSelectStart;
       boxSelectStart = null;
       setSelectionBox(null);
-      map.dragPan.enable();
+      map.dragging.enable();
 
       if (!boxSelectMoved) return;
 
@@ -1287,8 +1027,8 @@ export function NetworkMap({
       const currentX = event.clientX - rect.left;
       const currentY = event.clientY - rect.top;
 
-      const p1 = map.unproject([Math.min(start.x, currentX), Math.min(start.y, currentY)]);
-      const p2 = map.unproject([Math.max(start.x, currentX), Math.max(start.y, currentY)]);
+      const p1 = map.containerPointToLatLng(L.point(Math.min(start.x, currentX), Math.min(start.y, currentY)));
+      const p2 = map.containerPointToLatLng(L.point(Math.max(start.x, currentX), Math.max(start.y, currentY)));
       const minLng = Math.min(p1.lng, p2.lng);
       const maxLng = Math.max(p1.lng, p2.lng);
       const minLat = Math.min(p1.lat, p2.lat);
@@ -1317,17 +1057,19 @@ export function NetworkMap({
     };
     window.addEventListener('mouseup', finishBoxSelect);
 
+    let cursorRaf = 0;
     map.on('mousemove', (event) => {
+      const point = event.containerPoint;
       if (boxSelectStart) {
-        const dx = Math.abs(event.point.x - boxSelectStart.x);
-        const dy = Math.abs(event.point.y - boxSelectStart.y);
+        const dx = Math.abs(point.x - boxSelectStart.x);
+        const dy = Math.abs(point.y - boxSelectStart.y);
         if (dx > 4 || dy > 4) {
           boxSelectMoved = true;
           setSelectionBox({
             startX: boxSelectStart.x,
             startY: boxSelectStart.y,
-            currentX: event.point.x,
-            currentY: event.point.y,
+            currentX: point.x,
+            currentY: point.y,
           });
         }
         return;
@@ -1336,8 +1078,8 @@ export function NetworkMap({
       if (activeLinkDrag) {
         const link = linksRef.current.find((item) => item.id === activeLinkDrag.id);
         if (link) {
-          const dLng = event.lngLat.lng - activeLinkDrag.start.lng;
-          const dLat = event.lngLat.lat - activeLinkDrag.start.lat;
+          const dLng = event.latlng.lng - activeLinkDrag.start.lng;
+          const dLat = event.latlng.lat - activeLinkDrag.start.lat;
           const basePath = activeLinkDrag.originalPath.length
             ? activeLinkDrag.originalPath
             : [
@@ -1346,9 +1088,9 @@ export function NetworkMap({
                   lng: (link.fromLng + link.toLng) / 2,
                 },
               ];
-          const movedPath = basePath.map((point) => ({
-            lat: point.lat + dLat,
-            lng: point.lng + dLng,
+          const movedPath = basePath.map((point2) => ({
+            lat: point2.lat + dLat,
+            lng: point2.lng + dLng,
           }));
           activeLinkDrag.currentPath = movedPath;
           if (Math.abs(dLat) > 1e-9 || Math.abs(dLng) > 1e-9) activeLinkDrag.moved = true;
@@ -1356,25 +1098,20 @@ export function NetworkMap({
             setLinkPathPreview({ id: activeLinkDrag.id, path: movedPath });
           }
         }
-        map.getCanvas().style.cursor = 'grabbing';
+        map.getContainer().style.cursor = 'grabbing';
         return;
       }
       if (measureModeRef.current !== 'none') {
-        map.getCanvas().style.cursor = 'crosshair';
-        measureCursorRef.current = { lng: event.lngLat.lng, lat: event.lngLat.lat };
-        syncMeasureData(
-          map,
-          measurePointsRef.current,
-          measureCursorRef.current,
-          measureModeRef.current,
-        );
+        map.getContainer().style.cursor = 'crosshair';
+        measureCursorRef.current = { lng: event.latlng.lng, lat: event.latlng.lat };
+        syncMeasureOverlay(groups, measurePointsRef.current, measureCursorRef.current, measureModeRef.current, resolvedThemeRef.current !== 'light');
         return;
       }
       if (modeRef.current === 'draw-link' || modeRef.current === 'connect') {
-        map.getCanvas().style.cursor = 'crosshair';
-        drawCursorRef.current = { lng: event.lngLat.lng, lat: event.lngLat.lat };
+        map.getContainer().style.cursor = 'crosshair';
+        drawCursorRef.current = { lng: event.latlng.lng, lat: event.latlng.lat };
         if (drawPathRef.current.length > 0) {
-          syncDraftData(map, drawPathRef.current, drawCursorRef.current);
+          syncDraftOverlay(groups, drawPathRef.current, drawCursorRef.current);
         }
         return;
       }
@@ -1385,20 +1122,31 @@ export function NetworkMap({
         modeRef.current === 'add-onu' ||
         modeRef.current === 'route'
       ) {
-        map.getCanvas().style.cursor = 'crosshair';
+        map.getContainer().style.cursor = 'crosshair';
         return;
       }
-      const layers = map.getLayer('links-hit') ? ['links-hit'] : [];
-      const hits = layers.length > 0 ? map.queryRenderedFeatures(event.point, { layers }) : [];
-      map.getCanvas().style.cursor = hits.length > 0 ? 'pointer' : '';
+      if (modeRef.current === 'select') {
+        map.getContainer().style.cursor = 'crosshair';
+        return;
+      }
+      // Pointer cursor over fibre links, throttled to one hit-test per frame.
+      if (!cursorRaf) {
+        cursorRaf = requestAnimationFrame(() => {
+          cursorRaf = 0;
+          const hit = nearestLinkAtPoint(map, point, zoomVersionRef.current);
+          map.getContainer().style.cursor = hit ? 'pointer' : '';
+        });
+      }
     });
 
-    const observer = new ResizeObserver(() => map.resize());
+    const observer = new ResizeObserver(() => map.invalidateSize());
     observer.observe(containerRef.current);
 
     return () => {
       disposed = true;
       if (saveThrottle) clearTimeout(saveThrottle);
+      if (cursorRaf) cancelAnimationFrame(cursorRaf);
+      cancelAnimationFrame(readyRaf);
       window.removeEventListener('mouseup', finishLinkDrag);
       window.removeEventListener('mouseup', finishBoxSelect);
       map.off('mousedown', handleBoxSelectMouseDown);
@@ -1407,13 +1155,13 @@ export function NetworkMap({
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resizeMap);
       observer.disconnect();
-      markerRef.current.forEach((marker) => marker.remove());
+      markerRef.current.forEach((entry) => entry.marker.remove());
       markerRef.current.clear();
-      oltMarkerRef.current.forEach((marker) => marker.remove());
+      oltMarkerRef.current.forEach((entry) => entry.marker.remove());
       oltMarkerRef.current.clear();
-      onuMarkerRef.current.forEach((marker) => marker.remove());
+      onuMarkerRef.current.forEach((entry) => entry.marker.remove());
       onuMarkerRef.current.clear();
-      labelRef.current.forEach((marker) => marker.remove());
+      labelRef.current.forEach((entry) => entry.marker.remove());
       labelRef.current.clear();
       bendMarkerRef.current.forEach((marker) => marker.remove());
       bendMarkerRef.current = [];
@@ -1423,6 +1171,13 @@ export function NetworkMap({
       measureVertexRef.current = [];
       measureLabelRef.current.forEach((marker) => marker.remove());
       measureLabelRef.current = [];
+      linkSetsRef.current.forEach((set) => {
+        set.glow.remove();
+        set.line.remove();
+        set.flow.remove();
+      });
+      linkSetsRef.current.clear();
+      groupsRef.current = null;
       mapRef.current = null;
       try {
         map.remove();
@@ -1431,9 +1186,10 @@ export function NetworkMap({
       }
       setReady(false);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const framedRef = useRef<{ map: maplibregl.Map; key: string } | null>(null);
+  const framedRef = useRef<{ map: L.Map; key: string } | null>(null);
 
   // Camera key: the area is framed once when its context resolves. Later data
   // changes never move the camera, so it stays where the user left it until they
@@ -1456,26 +1212,25 @@ export function NetworkMap({
 
     if (initialBounds) {
       map.fitBounds(
-        [
-          [initialBounds.minLng, initialBounds.minLat],
-          [initialBounds.maxLng, initialBounds.maxLat],
-        ],
+        L.latLngBounds(
+          [initialBounds.minLat, initialBounds.minLng],
+          [initialBounds.maxLat, initialBounds.maxLng],
+        ),
         {
-          padding: { top: 80, bottom: 100, left: 70, right: 70 },
+          paddingTopLeft: L.point(70, 80),
+          paddingBottomRight: L.point(70, 100),
           maxZoom: 15.5,
-          duration: 0,
+          animate: false,
         },
       );
     } else if (initialView) {
-      map.jumpTo({ center: [initialView.lng, initialView.lat], zoom: initialView.zoom });
+      map.setView([initialView.lat, initialView.lng], initialView.zoom, { animate: false });
     } else {
-      map.fitBounds(
-        [
-          [87.9, 20.7],
-          [92.8, 26.9],
-        ],
-        { padding: { top: 70, bottom: 110, left: 70, right: 70 }, duration: 0 },
-      );
+      map.fitBounds(L.latLngBounds([[20.7, 87.9], [26.9, 92.8]]), {
+        paddingTopLeft: L.point(70, 70),
+        paddingBottomRight: L.point(70, 110),
+        animate: false,
+      });
     }
     const centre = map.getCenter();
     saveView(centre.lng, centre.lat, map.getZoom());
@@ -1489,39 +1244,182 @@ export function NetworkMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready || !focus) return;
-    map.flyTo({
-      center: [focus.lng, focus.lat],
-      zoom: focus.zoom ?? 14,
-      speed: 1.2,
-      curve: 1.42,
-      essential: true,
+    map.flyTo(L.latLng(focus.lat, focus.lng), focus.zoom ?? 14, {
+      duration: 1.6,
     });
   }, [focus, ready]);
 
-  // Theme switching swaps OpenStreetMap basemaps without losing markers.
+  /** Shared refresh for the travelling-dash animation on active spans. */
   useEffect(() => {
-    const map = mapRef.current;
-    const nextTheme = resolvedTheme === 'light' ? 'light' : 'dark';
-    if (!map || !ready || appliedThemeRef.current === nextTheme) return;
-    appliedThemeRef.current = nextTheme;
-    darkLayersRef.current = nextTheme === 'dark';
-
-    map.setStyle(getOsmStyle(nextTheme === 'dark'));
-  }, [resolvedTheme, ready]);
+    const groups = groupsRef.current;
+    if (!groups || !ready) return;
+    const dashFrames = [
+      '1 4',
+      '1.5 4',
+      '2 4',
+      '2.5 4',
+      '3 4',
+      '3.5 4',
+      '4 4',
+      '4.5 4',
+    ];
+    let frame = 0;
+    const interval = window.setInterval(() => {
+      frame = (frame + 1) % dashFrames.length;
+      groups.flow.eachLayer((layer) => {
+        const path = layer as L.Polyline;
+        if (path.options.opacity !== 0) path.setStyle({ dashArray: dashFrames[frame] });
+      });
+    }, 160);
+    return () => window.clearInterval(interval);
+  }, [ready]);
 
   // Keep fibre data in sync with server state and live drag positions.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !ready) return;
-    syncLinkData(map, viewLinks, selectedLinkId);
-  }, [viewLinks, selectedLinkId, ready, styleVersion]);
+    const groups = groupsRef.current;
+    if (!map || !groups || !ready) return;
+
+    const dark = resolvedTheme !== 'light';
+    const zoom = map.getZoom();
+    const lanes = linkParallelLanes(viewLinks);
+    const wanted = new Set<string>();
+
+    viewLinks.forEach((link) => {
+      wanted.add(link.id);
+      const coords = linkRouteWithLane(map, link, lanes);
+      const baseColor = linkBaseColor(link, dark);
+      const styleKey = `${link.status}|${link.color ?? ''}|${dark}|${Math.round(zoom * 4)}`;
+
+      let set = linkSetsRef.current.get(link.id);
+      if (!set) {
+        const mk = (parent: L.FeatureGroup, weight: number, extra: L.PolylineOptions = {}) =>
+          L.polyline(coords, {
+            interactive: false,
+            weight,
+            ...extra,
+          }).addTo(parent);
+
+        set = {
+          link,
+          view: zoomVersion,
+          styleKey: '',
+          glow: mk(groups.glow, zoomWidth(zoom, [[4, 5], [10, 8], [15, 11]]), {
+            color: link.status === 'cut' ? (dark ? '#fb7185' : '#e11d48') : baseColor,
+            opacity: dark ? 0.35 : 0.18,
+          }),
+          line: mk(groups.lines, zoomWidth(zoom, [[4, 1.2], [10, 2], [15, 3]]), {
+            color: baseColor,
+            opacity: 0.95,
+          }),
+          flow: mk(groups.flow, zoomWidth(zoom, [[6, 0.7], [12, 1.5]]), {
+            color: link.color ?? '#67e8f9',
+            opacity: link.status === 'active' ? 0.85 : 0,
+            dashArray: '1 4',
+          }),
+        };
+        linkSetsRef.current.set(link.id, set);
+      } else {
+        // Unchanged links keep their object identity through viewLinks, so a
+        // drag only repaints the spans that actually moved.
+        const needsCoords = set.link !== link || set.view !== zoomVersion;
+        if (needsCoords) {
+          set.glow.setLatLngs(coords);
+          set.line.setLatLngs(coords);
+          set.flow.setLatLngs(coords);
+          set.link = link;
+          set.view = zoomVersion;
+        }
+        if (set.styleKey !== styleKey) {
+          set.styleKey = styleKey;
+          const isCut = link.status === 'cut';
+          set.glow.setStyle({
+            color: isCut ? (dark ? '#fb7185' : '#e11d48') : baseColor,
+            opacity: dark ? 0.35 : 0.18,
+            weight: zoomWidth(zoom, [[4, 5], [10, 8], [15, 11]]),
+          });
+          set.line.setStyle({
+            color: isCut ? (dark ? '#fb7185' : '#dc2626') : (link.color ?? '#000000'),
+            opacity: 0.95,
+            weight: isCut
+              ? zoomWidth(zoom, [[4, 1.4], [10, 2.2], [15, 3.2]])
+              : zoomWidth(zoom, [[4, 1.2], [10, 2], [15, 3]]),
+            dashArray: isCut ? '3 2' : undefined,
+          });
+          set.flow.setStyle({
+            color: link.color ?? '#67e8f9',
+            opacity: link.status === 'active' ? 0.85 : 0,
+            weight: zoomWidth(zoom, [[6, 0.7], [12, 1.5]]),
+          });
+        }
+      }
+    });
+
+    linkSetsRef.current.forEach((set, id) => {
+      if (!wanted.has(id)) {
+        set.glow.remove();
+        set.line.remove();
+        set.flow.remove();
+        linkSetsRef.current.delete(id);
+      }
+    });
+
+    // Selected-span overlay keeps the same parallel lane as its own line.
+    if (selectedLineRef.current) {
+      selectedLineRef.current.remove();
+      selectedLineRef.current = null;
+    }
+    const selected = viewLinks.find((link) => link.id === selectedLinkId);
+    if (selected) {
+      selectedLineRef.current = L.polyline(linkRouteWithLane(map, selected, lanes), {
+        interactive: false,
+        color: '#f8fafc',
+        weight: 3.4,
+        opacity: 0.9,
+        dashArray: '4 3',
+      }).addTo(groups.selected);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewLinks, selectedLinkId, ready, zoomVersion, resolvedTheme]);
 
   // Route highlight and final-approach line.
   useEffect(() => {
+    const groups = groupsRef.current;
+    if (!groups || !ready) return;
     const map = mapRef.current;
-    if (!map || !ready) return;
-    syncRouteData(map, viewLinks, routeOverlay);
-  }, [viewLinks, routeOverlay, ready, styleVersion]);
+    const lanes = map ? linkParallelLanes(viewLinks) : new Map<string, LinkLane>();
+
+    groups.routeGlow.clearLayers();
+    groups.route.clearLayers();
+    groups.drop.clearLayers();
+    const routeLinks = routeOverlay
+      ? viewLinks.filter((link) => routeOverlay.linkIds.includes(link.id))
+      : [];
+    routeLinks.forEach((link) => {
+      const coords = map ? linkRouteWithLane(map, link, lanes) : linkRouteLatLngs(link);
+      L.polyline(coords, {
+        interactive: false,
+        color: '#f59e0b',
+        weight: 10,
+        opacity: 0.4,
+      }).addTo(groups.routeGlow);
+      L.polyline(coords, {
+        interactive: false,
+        color: '#fbbf24',
+        weight: zoomWidth(map?.getZoom() ?? 10, [[4, 3.4], [10, 4.6], [15, 6]]),
+        opacity: 0.95,
+      }).addTo(groups.route);
+    });
+    (routeOverlay?.drops ?? []).forEach((drop) => {
+      if (drop.coordinates.length > 1) {
+        L.polyline(
+          drop.coordinates.map(([lng, lat]) => [lat, lng] as [number, number]),
+          { interactive: false, color: '#f59e0b', weight: 2.4, opacity: 0.9, dashArray: '2 3' },
+        ).addTo(groups.drop);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewLinks, routeOverlay, ready, zoomVersion]);
 
   // Pins for free-point route endpoints.
   useEffect(() => {
@@ -1534,17 +1432,20 @@ export function NetworkMap({
     const addPin = (
       point: { lat: number; lng: number; label: string } | null,
       tone: string,
-    ): maplibregl.Marker | null => {
+    ): L.Marker | null => {
       if (!point) return null;
       const element = document.createElement('div');
       element.className = `flex -translate-y-1 items-center gap-1 rounded-full border border-white/80 px-2 py-0.5 text-[9.5px] font-semibold text-slate-950 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.55)] ${tone}`;
       element.innerHTML = `<span class="size-1.5 rounded-full bg-slate-950"></span>${escapeHtml(point.label)}`;
-      return new maplibregl.Marker({ element, anchor: 'bottom' })
-        .setLngLat([point.lng, point.lat])
-        .addTo(map);
+      const marker = L.marker([point.lat, point.lng], {
+        icon: markerIcon(element, 'bottom'),
+        interactive: false,
+      }).addTo(map);
+      return marker;
     };
     routeStartMarkerRef.current = addPin(routeOverlay?.start ?? null, 'bg-emerald-400');
     routeTargetMarkerRef.current = addPin(routeOverlay?.target ?? null, 'bg-amber-500');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     routeOverlay?.start?.lat,
     routeOverlay?.start?.lng,
@@ -1559,49 +1460,44 @@ export function NetworkMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready || !routeOverlay) return;
-    const bounds = new maplibregl.LngLatBounds();
-    const extend = (lng: number, lat: number) => bounds.extend([lng, lat]);
+    const bounds = L.latLngBounds([]);
+    const extend = (lat: number, lng: number) => bounds.extend([lat, lng]);
     routeOverlay.linkIds.forEach((id) => {
       const link = viewLinks.find((item) => item.id === id);
       if (!link) return;
-      extend(link.fromLng, link.fromLat);
-      extend(link.toLng, link.toLat);
-      (link.path ?? []).forEach((point) => extend(point.lng, point.lat));
+      extend(link.fromLat, link.fromLng);
+      extend(link.toLat, link.toLng);
+      (link.path ?? []).forEach((point) => extend(point.lat, point.lng));
     });
     // Street detours can be far longer than the cable path; only frame them when
     // there is no cable span between the two snapped nodes.
     if (routeOverlay.linkIds.length === 0) {
-      routeOverlay.drops.forEach((drop) => drop.coordinates.forEach(([lng, lat]) => extend(lng, lat)));
+      routeOverlay.drops.forEach((drop) => drop.coordinates.forEach(([lng, lat]) => extend(lat, lng)));
     }
-    if (routeOverlay.start) extend(routeOverlay.start.lng, routeOverlay.start.lat);
-    if (routeOverlay.target) extend(routeOverlay.target.lng, routeOverlay.target.lat);
-    if (bounds.isEmpty()) return;
+    if (routeOverlay.start) extend(routeOverlay.start.lat, routeOverlay.start.lng);
+    if (routeOverlay.target) extend(routeOverlay.target.lat, routeOverlay.target.lng);
+    if (!bounds.isValid()) return;
     // Frame the path, then ease in past the fit so short spans read clearly.
     const wide = window.innerWidth >= 768;
-    const padding = wide
-      ? { top: 60, bottom: 80, left: 80, right: 420 }
-      : { top: 60, bottom: 80, left: 40, right: 40 };
-    const camera = map.cameraForBounds(bounds, { padding, maxZoom: 20 });
-    if (camera) {
-      map.easeTo({
-        center: camera.center,
-        zoom: Math.min((camera.zoom ?? map.getZoom()) + 0.2, map.getMaxZoom()),
-        duration: 650,
-      });
-    } else {
-      map.fitBounds(bounds, { padding, maxZoom: 20, duration: 650 });
-    }
+    const paddingTopLeft = wide ? L.point(80, 60) : L.point(40, 60);
+    const paddingBottomRight = wide ? L.point(420, 80) : L.point(40, 80);
+    const zoom = map.getBoundsZoom(bounds, false, L.point(
+      (paddingTopLeft.x + paddingBottomRight.x) / 2,
+      (paddingTopLeft.y + paddingBottomRight.y) / 2,
+    ));
+    const targetZoom = Math.min((zoom ?? map.getZoom()) + 0.2, map.getMaxZoom());
+    map.flyTo(bounds.getCenter(), targetZoom, { duration: 0.9 });
     // `routeOverlay.signature` changes when the path, endpoints or street legs change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeOverlay?.signature, ready]);
 
   // Draft route being drawn in the link dialog.
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !ready) return;
+    const groups = groupsRef.current;
+    if (!groups || !ready) return;
     const drawing = mode === 'draw-link' || mode === 'connect';
-    syncDraftData(map, drawing ? drawPath : [], drawing ? drawCursorRef.current : null);
-  }, [drawPath, mode, ready, styleVersion]);
+    syncDraftOverlay(groups, drawing ? drawPath : [], drawing ? drawCursorRef.current : null);
+  }, [drawPath, mode, ready, zoomVersion]);
 
   // Draggable waypoint dots while drawing.
   useEffect(() => {
@@ -1628,11 +1524,20 @@ export function NetworkMap({
         cursor: 'grab',
       });
 
-      const marker = new maplibregl.Marker({ element, anchor: 'center', draggable: true })
-        .setLngLat([point.lng, point.lat])
-        .addTo(map);
+      const marker = L.marker([point.lat, point.lng], {
+        icon: markerIcon(element, 'center'),
+        draggable: true,
+        keyboard: false,
+      }).addTo(map);
+      marker.on('dragstart', () => {
+        justDraggedRef.current = true;
+      });
       marker.on('dragend', () => {
-        const position = marker.getLngLat();
+        const position = marker.getLatLng();
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
         drawCallbacks.current.onMoveDrawPoint?.(index, {
           lat: position.lat,
           lng: position.lng,
@@ -1640,19 +1545,20 @@ export function NetworkMap({
       });
       routeMarkerRef.current.push(marker);
     });
-  }, [drawPath, mode, ready, styleVersion]);
+  }, [drawPath, mode, ready]);
 
   // Measurement overlay follows the click path and the live cursor preview.
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !ready) return;
-    syncMeasureData(
-      map,
+    const groups = groupsRef.current;
+    if (!groups || !ready) return;
+    syncMeasureOverlay(
+      groups,
       measurePoints,
       measureMode === 'none' ? null : measureCursorRef.current,
       measureRenderMode,
+      resolvedTheme !== 'light',
     );
-  }, [measurePoints, measureMode, measureRenderMode, ready, styleVersion]);
+  }, [measurePoints, measureMode, measureRenderMode, ready, zoomVersion, resolvedTheme]);
 
   // Measure dots and per-segment distances.
   useEffect(() => {
@@ -1684,15 +1590,20 @@ export function NetworkMap({
         cursor: measureMode === 'none' ? 'default' : 'grab',
       });
 
-      const marker = new maplibregl.Marker({
-        element,
-        anchor: 'center',
+      const marker = L.marker([point.lat, point.lng], {
+        icon: markerIcon(element, 'center'),
         draggable: measureMode !== 'none',
-      })
-        .setLngLat([point.lng, point.lat])
-        .addTo(map);
+        keyboard: false,
+      }).addTo(map);
+      marker.on('dragstart', () => {
+        justDraggedRef.current = true;
+      });
       marker.on('dragend', () => {
-        const position = marker.getLngLat();
+        const position = marker.getLatLng();
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
         setMeasurePoints((current) =>
           current.map((item, i) =>
             i === index ? { lat: position.lat, lng: position.lng } : item,
@@ -1721,13 +1632,14 @@ export function NetworkMap({
           whiteSpace: 'nowrap',
           pointerEvents: 'none',
         });
-        const marker = new maplibregl.Marker({ element, anchor: 'center' })
-          .setLngLat([(from.lng + to.lng) / 2, (from.lat + to.lat) / 2])
-          .addTo(map);
+        const marker = L.marker(
+          [(from.lat + to.lat) / 2, (from.lng + to.lng) / 2],
+          { icon: markerIcon(element, 'center'), interactive: false },
+        ).addTo(map);
         measureLabelRef.current.push(marker);
       }
     }
-  }, [measurePoints, measureKind, measureMode, ready, styleVersion, resolvedTheme]);
+  }, [measurePoints, measureKind, measureMode, ready, resolvedTheme]);
 
   // Starting another map tool ends any measurement in progress.
   useEffect(() => {
@@ -1761,19 +1673,19 @@ export function NetworkMap({
   // Sync joint markers.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !ready) return;
 
     const live = new Set(tjs.map((tj) => tj.id));
-    markerRef.current.forEach((marker, id) => {
+    markerRef.current.forEach((entry, id) => {
       if (!live.has(id)) {
-        marker.remove();
+        entry.marker.remove();
         markerRef.current.delete(id);
       }
     });
 
     tjs.forEach((tj) => {
-      let marker = markerRef.current.get(tj.id);
-      if (!marker) {
+      let entry = markerRef.current.get(tj.id);
+      if (!entry) {
         let dragged = false;
         const element = document.createElement('button');
         element.type = 'button';
@@ -1787,7 +1699,7 @@ export function NetworkMap({
             callbacks.current.onToggleSelectDevice?.({ kind: 'tj', id: tj.id });
             return;
           }
-          const position = marker?.getLngLat();
+          const position = entry?.marker.getLatLng();
           const point = position
             ? { lat: position.lat, lng: position.lng }
             : { lat: tj.lat, lng: tj.lng };
@@ -1810,23 +1722,22 @@ export function NetworkMap({
           callbacks.current.onSelectTj(tj.id);
         });
 
-        const created = new maplibregl.Marker({
-          element,
-          anchor: 'center',
-          draggable: canDragDevice,
-        })
-          .setLngLat([tj.lng, tj.lat])
-          .addTo(map);
-        created.on('dragstart', () => {
+        const created = makeMarker(map, tj.lat, tj.lng, element, 'center', canDragDevice);
+        created.marker.on('dragstart', () => {
           dragged = true;
+          justDraggedRef.current = true;
         });
-        created.on('drag', () => {
-          const position = created.getLngLat();
+        created.marker.on('drag', () => {
+          const position = created.marker.getLatLng();
           setDragging({ kind: 'tj', id: tj.id, lat: position.lat, lng: position.lng });
         });
-        created.on('dragend', () => {
-          const position = created.getLngLat();
+        created.marker.on('dragend', () => {
+          const position = created.marker.getLatLng();
           setDragging({ kind: 'tj', id: tj.id, lat: position.lat, lng: position.lng });
+          justDraggedRef.current = true;
+          window.setTimeout(() => {
+            justDraggedRef.current = false;
+          }, 0);
           moveCallbacks.current.onMoveDevice?.({
             kind: 'tj',
             id: tj.id,
@@ -1850,20 +1761,17 @@ export function NetworkMap({
             );
           }, 8000);
         });
-        marker = created;
-        markerRef.current.set(tj.id, marker);
+        entry = created;
+        markerRef.current.set(tj.id, entry);
       } else {
-        marker.setLngLat([tj.lng, tj.lat]);
+        entry.marker.setLatLng([tj.lat, tj.lng]);
+        if (canDragDevice) entry.marker.dragging?.enable();
+        else entry.marker.dragging?.disable();
       }
-      (marker as unknown as { setDraggable?: (value: boolean) => void }).setDraggable?.(
-        canDragDevice,
-      );
 
-      const element = marker.getElement();
+      const element = entry.el;
       const isCut = tj.isCut || tj.tjType === 'cut';
       const isPon = tj.tjType === 'pon_power';
-      // Keep MapLibre's own positioning classes: replacing className drops them and
-      // leaves the pin off its coordinate, away from the cable ends.
       element.classList.add('tj-marker');
       element.classList.toggle('is-cut', isCut);
       element.classList.toggle('is-pon', isPon);
@@ -1872,27 +1780,27 @@ export function NetworkMap({
       const isMulti = selectedDeviceIds?.has(tj.id) ?? false;
       element.classList.toggle('is-multi-selected', isMulti);
       element.classList.toggle('is-selected', tj.id === selectedTjId || isMulti);
-      element.style.zIndex = isMulti ? '10' : tj.id === selectedTjId ? '6' : '';
+      entry.marker.setZIndexOffset(isMulti ? 25 : tj.id === selectedTjId ? 6 : 0);
     });
-  }, [tjs, selectedTjId, selectedDeviceIds, ready, styleVersion, canDragDevice]);
+  }, [tjs, selectedTjId, selectedDeviceIds, ready, canDragDevice]);
 
   // Sync OLT cabinet markers.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !ready) return;
 
-        const live = new Set(olts.map((olt) => olt.id));
-    oltMarkerRef.current.forEach((marker, id) => {
+    const live = new Set(olts.map((olt) => olt.id));
+    oltMarkerRef.current.forEach((entry, id) => {
       if (!live.has(id)) {
-        marker.remove();
+        entry.marker.remove();
         oltMarkerRef.current.delete(id);
       }
     });
 
     olts.forEach((olt) => {
       if (olt.lat === null || olt.lng === null) return;
-      let marker = oltMarkerRef.current.get(olt.id);
-      if (!marker) {
+      let entry = oltMarkerRef.current.get(olt.id);
+      if (!entry) {
         let dragged = false;
         const element = document.createElement('button');
         element.type = 'button';
@@ -1906,7 +1814,7 @@ export function NetworkMap({
             callbacks.current.onToggleSelectDevice?.({ kind: 'olt', id: olt.id });
             return;
           }
-          const position = marker?.getLngLat();
+          const position = entry?.marker.getLatLng();
           const point = position
             ? { lat: position.lat, lng: position.lng }
             : { lat: olt.lat!, lng: olt.lng! };
@@ -1929,23 +1837,22 @@ export function NetworkMap({
           callbacks.current.onSelectOlt(olt.id);
         });
 
-        const created = new maplibregl.Marker({
-          element,
-          anchor: 'center',
-          draggable: canDragDevice,
-        })
-          .setLngLat([olt.lng, olt.lat])
-          .addTo(map);
-        created.on('dragstart', () => {
+        const created = makeMarker(map, olt.lat, olt.lng, element, 'center', canDragDevice);
+        created.marker.on('dragstart', () => {
           dragged = true;
+          justDraggedRef.current = true;
         });
-        created.on('drag', () => {
-          const position = created.getLngLat();
+        created.marker.on('drag', () => {
+          const position = created.marker.getLatLng();
           setDragging({ kind: 'olt', id: olt.id, lat: position.lat, lng: position.lng });
         });
-        created.on('dragend', () => {
-          const position = created.getLngLat();
+        created.marker.on('dragend', () => {
+          const position = created.marker.getLatLng();
           setDragging({ kind: 'olt', id: olt.id, lat: position.lat, lng: position.lng });
+          justDraggedRef.current = true;
+          window.setTimeout(() => {
+            justDraggedRef.current = false;
+          }, 0);
           moveCallbacks.current.onMoveDevice?.({
             kind: 'olt',
             id: olt.id,
@@ -1967,42 +1874,41 @@ export function NetworkMap({
             );
           }, 8000);
         });
-        marker = created;
-        oltMarkerRef.current.set(olt.id, marker);
+        entry = created;
+        oltMarkerRef.current.set(olt.id, entry);
       } else {
-        marker.setLngLat([olt.lng, olt.lat]);
+        entry.marker.setLatLng([olt.lat, olt.lng]);
+        if (canDragDevice) entry.marker.dragging?.enable();
+        else entry.marker.dragging?.disable();
       }
-      (marker as unknown as { setDraggable?: (value: boolean) => void }).setDraggable?.(
-        canDragDevice,
-      );
 
-      const element = marker.getElement();
+      const element = entry.el;
       element.innerHTML = buildOltMarkerContent(olt);
       element.setAttribute('aria-label', `${olt.code} — ${olt.name}`);
       const isMulti = selectedDeviceIds?.has(olt.id) ?? false;
       element.classList.toggle('is-multi-selected', isMulti);
       element.classList.toggle('is-selected', olt.id === selectedOltId || isMulti);
-      element.style.zIndex = isMulti ? '10' : olt.id === selectedOltId ? '6' : '';
+      entry.marker.setZIndexOffset(isMulti ? 25 : olt.id === selectedOltId ? 6 : 0);
     });
-  }, [olts, selectedOltId, selectedDeviceIds, ready, styleVersion, canDragDevice]);
+  }, [olts, selectedOltId, selectedDeviceIds, ready, canDragDevice]);
 
   // Sync ONU markers.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !ready) return;
 
-        const live = new Set(onus.map((onu) => onu.id));
-    onuMarkerRef.current.forEach((marker, id) => {
+    const live = new Set(onus.map((onu) => onu.id));
+    onuMarkerRef.current.forEach((entry, id) => {
       if (!live.has(id)) {
-        marker.remove();
+        entry.marker.remove();
         onuMarkerRef.current.delete(id);
       }
     });
 
     onus.forEach((onu) => {
       if (onu.lat === null || onu.lng === null) return;
-      let marker = onuMarkerRef.current.get(onu.id);
-      if (!marker) {
+      let entry = onuMarkerRef.current.get(onu.id);
+      if (!entry) {
         let dragged = false;
         const element = document.createElement('button');
         element.type = 'button';
@@ -2019,7 +1925,7 @@ export function NetworkMap({
             callbacks.current.onToggleSelectDevice?.({ kind: 'onu', id: onu.id });
             return;
           }
-          const position = marker?.getLngLat();
+          const position = entry?.marker.getLatLng();
           const point = position
             ? { lat: position.lat, lng: position.lng }
             : { lat: onu.lat!, lng: onu.lng! };
@@ -2042,23 +1948,22 @@ export function NetworkMap({
           callbacks.current.onSelectOnu?.(onu.id);
         });
 
-        const created = new maplibregl.Marker({
-          element,
-          anchor: 'center',
-          draggable: canDragDevice,
-        })
-          .setLngLat([onu.lng, onu.lat])
-          .addTo(map);
-        created.on('dragstart', () => {
+        const created = makeMarker(map, onu.lat, onu.lng, element, 'center', canDragDevice);
+        created.marker.on('dragstart', () => {
           dragged = true;
+          justDraggedRef.current = true;
         });
-        created.on('drag', () => {
-          const position = created.getLngLat();
+        created.marker.on('drag', () => {
+          const position = created.marker.getLatLng();
           setDragging({ kind: 'onu', id: onu.id, lat: position.lat, lng: position.lng });
         });
-        created.on('dragend', () => {
-          const position = created.getLngLat();
+        created.marker.on('dragend', () => {
+          const position = created.marker.getLatLng();
           setDragging({ kind: 'onu', id: onu.id, lat: position.lat, lng: position.lng });
+          justDraggedRef.current = true;
+          window.setTimeout(() => {
+            justDraggedRef.current = false;
+          }, 0);
           moveCallbacks.current.onMoveDevice?.({
             kind: 'onu',
             id: onu.id,
@@ -2080,16 +1985,15 @@ export function NetworkMap({
             );
           }, 8000);
         });
-        marker = created;
-        onuMarkerRef.current.set(onu.id, marker);
+        entry = created;
+        onuMarkerRef.current.set(onu.id, entry);
       } else {
-        marker.setLngLat([onu.lng, onu.lat]);
+        entry.marker.setLatLng([onu.lat, onu.lng]);
+        if (canDragDevice) entry.marker.dragging?.enable();
+        else entry.marker.dragging?.disable();
       }
-      (marker as unknown as { setDraggable?: (value: boolean) => void }).setDraggable?.(
-        canDragDevice,
-      );
 
-      const element = marker.getElement();
+      const element = entry.el;
       element.innerHTML = buildOnuMarkerContent(onu);
       element.setAttribute(
         'aria-label',
@@ -2098,9 +2002,9 @@ export function NetworkMap({
       const isMulti = selectedDeviceIds?.has(onu.id) ?? false;
       element.classList.toggle('is-multi-selected', isMulti);
       element.classList.toggle('is-selected', onu.id === selectedOnuId || isMulti);
-      element.style.zIndex = isMulti ? '10' : onu.id === selectedOnuId ? '6' : '';
+      entry.marker.setZIndexOffset(isMulti ? 25 : onu.id === selectedOnuId ? 6 : 0);
     });
-  }, [onus, selectedOnuId, selectedDeviceIds, ready, styleVersion, canDragDevice]);
+  }, [onus, selectedOnuId, selectedDeviceIds, ready, canDragDevice]);
 
   // Mid-span fibre labels. Markers are reused so dragging only moves them and
   // updates the live distance instead of rebuilding the overlay every frame.
@@ -2109,9 +2013,9 @@ export function NetworkMap({
     if (!map || !ready) return;
 
     const live = new Set(viewLinks.map((link) => link.id));
-    labelRef.current.forEach((marker, id) => {
+    labelRef.current.forEach((entry, id) => {
       if (!live.has(id)) {
-        marker.remove();
+        entry.marker.remove();
         labelRef.current.delete(id);
       }
     });
@@ -2130,8 +2034,8 @@ export function NetworkMap({
           linkPathPreview?.id === link.id,
       );
 
-      let marker = labelRef.current.get(link.id);
-      if (!marker) {
+      let entry = labelRef.current.get(link.id);
+      if (!entry) {
         const element = document.createElement('button');
         element.type = 'button';
         element.className = 'link-label';
@@ -2140,36 +2044,40 @@ export function NetworkMap({
           event.stopPropagation();
           callbacks.current.onSelectLink(link.id);
         });
-        marker = new maplibregl.Marker({ element, anchor: 'center' })
-          .setLngLat(
-            routeMidpoint(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path),
-          )
-          .addTo(map);
-        labelRef.current.set(link.id, marker);
+        entry = makeMarker(
+          map,
+          routeMidpoint(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path)[1],
+          routeMidpoint(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path)[0],
+          element,
+          'center',
+        );
+        labelRef.current.set(link.id, entry);
       }
 
-      marker.setLngLat(
-        routeMidpoint(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path),
+      const [midLat, midLng] = routeMidpoint(
+        link.fromLat,
+        link.fromLng,
+        link.toLat,
+        link.toLng,
+        link.path,
       );
+      entry.marker.setLatLng([midLat, midLng]);
       // Keep the label beside its own line when several share one device pair,
       // and slide it along the route so the fibre IDs do not stack.
       const lane = lanes.get(link.id);
       if (lane && (lane.offset !== 0 || lane.stagger !== 0)) {
-        const fromPoint = map.project([link.fromLng, link.fromLat]);
-        const toPoint = map.project([link.toLng, link.toLat]);
+        const fromPoint = map.latLngToContainerPoint([link.fromLat, link.fromLng]);
+        const toPoint = map.latLngToContainerPoint([link.toLat, link.toLng]);
         const dx = toPoint.x - fromPoint.x;
         const dy = toPoint.y - fromPoint.y;
         const length = Math.hypot(dx, dy) || 1;
         const ux = dx / length;
         const uy = dy / length;
-        marker.setOffset([
-          -uy * lane.offset + ux * lane.stagger,
-          ux * lane.offset + uy * lane.stagger,
-        ]);
+        entry.wrap.style.transform = `translate(calc(-50% + ${(-uy * lane.offset + ux * lane.stagger).toFixed(1)}px), calc(-50% + ${(ux * lane.offset + uy * lane.stagger).toFixed(1)}px))`;
       } else {
-        marker.setOffset([0, 0]);
+        entry.wrap.style.transform = '';
       }
-      const element = marker.getElement();
+      const element = entry.el;
       element.dataset.status = link.status;
       element.textContent = movedWithDrag
         ? `${link.fibreId} · ${formatDistance(link.lengthM)}`
@@ -2179,8 +2087,8 @@ export function NetworkMap({
 
     const applyZoomVisibility = () => {
       const show = map.getZoom() >= 8.6;
-      labelRef.current.forEach((marker) => {
-        marker.getElement().style.display = show ? '' : 'none';
+      labelRef.current.forEach((entry) => {
+        entry.el.style.display = show ? '' : 'none';
       });
     };
     map.on('zoom', applyZoomVisibility);
@@ -2188,7 +2096,7 @@ export function NetworkMap({
     return () => {
       map.off('zoom', applyZoomVisibility);
     };
-  }, [viewLinks, ready, styleVersion, dragging, linkPathPreview]);
+  }, [viewLinks, ready, dragging, linkPathPreview, zoomVersion]);
 
   // Google-Maps-style bend editing for the selected link: drag a solid handle to
   // move an existing bend, or drag a midpoint handle to add a new bend.
@@ -2225,33 +2133,38 @@ export function NetworkMap({
       return element;
     };
 
+    const bindDrag = (marker: L.Marker, buildPath: (lat: number, lng: number) => LinkPathPoint[]) => {
+      marker.on('drag', () => {
+        const position = marker.getLatLng();
+        setLinkPathPreview({
+          id: link.id,
+          path: buildPath(position.lat, position.lng),
+        });
+      });
+      marker.on('dragend', () => {
+        const position = marker.getLatLng();
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
+        const path = buildPath(position.lat, position.lng);
+        setLinkPathPreview({ id: link.id, path });
+        moveCallbacks.current.onMoveLinkPath?.(link.id, path);
+      });
+    };
+
     savedPath.forEach((point, index) => {
-      const marker = new maplibregl.Marker({
-        element: makeHandle(false),
-        anchor: 'center',
+      const marker = L.marker([point.lat, point.lng], {
+        icon: markerIcon(makeHandle(false), 'center'),
         draggable: true,
-      })
-        .setLngLat([point.lng, point.lat])
-        .addTo(map);
+        keyboard: false,
+      }).addTo(map);
 
       const pathWithPoint = (lat: number, lng: number) =>
         savedPath.map((item, itemIndex) =>
           itemIndex === index ? { lat, lng } : { lat: item.lat, lng: item.lng },
         );
-
-      marker.on('drag', () => {
-        const position = marker.getLngLat();
-        setLinkPathPreview({
-          id: link.id,
-          path: pathWithPoint(position.lat, position.lng),
-        });
-      });
-      marker.on('dragend', () => {
-        const position = marker.getLngLat();
-        const path = pathWithPoint(position.lat, position.lng);
-        setLinkPathPreview({ id: link.id, path });
-        moveCallbacks.current.onMoveLinkPath?.(link.id, path);
-      });
+      bindDrag(marker, pathWithPoint);
       bendMarkerRef.current.push(marker);
     });
 
@@ -2259,54 +2172,26 @@ export function NetworkMap({
     for (let segment = 0; segment < route.length - 1; segment += 1) {
       const start = route[segment];
       const end = route[segment + 1];
-      const marker = new maplibregl.Marker({
-        element: makeHandle(true),
-        anchor: 'center',
+      const marker = L.marker([(start.lat + end.lat) / 2, (start.lng + end.lng) / 2], {
+        icon: markerIcon(makeHandle(true), 'center'),
         draggable: true,
-      })
-        .setLngLat([(start.lng + end.lng) / 2, (start.lat + end.lat) / 2])
-        .addTo(map);
+        keyboard: false,
+      }).addTo(map);
 
       const pathWithInsertedBend = (lat: number, lng: number) => {
         const next = savedPath.map((item) => ({ lat: item.lat, lng: item.lng }));
         next.splice(segment, 0, { lat, lng });
         return next;
       };
-
-      marker.on('drag', () => {
-        const position = marker.getLngLat();
-        setLinkPathPreview({
-          id: link.id,
-          path: pathWithInsertedBend(position.lat, position.lng),
-        });
-      });
-      marker.on('dragend', () => {
-        const position = marker.getLngLat();
-        const path = pathWithInsertedBend(position.lat, position.lng);
-        setLinkPathPreview({ id: link.id, path });
-        moveCallbacks.current.onMoveLinkPath?.(link.id, path);
-      });
+      bindDrag(marker, pathWithInsertedBend);
       bendMarkerRef.current.push(marker);
     }
-  }, [selectedLinkId, links, ready, styleVersion, canDragDevice, dragging]);
-
-  // Travelling light along active spans.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !ready) return;
-    let frame = 0;
-    const interval = window.setInterval(() => {
-      if (!map.getLayer('links-flow')) return;
-      frame = (frame + 1) % DASH_FRAMES.length;
-      map.setPaintProperty('links-flow', 'line-dasharray', DASH_FRAMES[frame]);
-    }, 150);
-    return () => window.clearInterval(interval);
-  }, [ready, styleVersion]);
+  }, [selectedLinkId, links, ready, canDragDevice, dragging]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
-    map.getCanvas().style.cursor =
+    map.getContainer().style.cursor =
       mode === 'add-tj' ||
       mode === 'add-cut-tj' ||
       mode === 'add-olt' ||
@@ -2424,12 +2309,9 @@ export function NetworkMap({
       });
     }
 
-    const marker = new maplibregl.Marker({
-      element: el,
-      anchor: 'bottom',
-    })
-      .setLngLat([pinnedLocation.lng, pinnedLocation.lat])
-      .addTo(map);
+    const marker = L.marker([pinnedLocation.lat, pinnedLocation.lng], {
+      icon: markerIcon(el, 'bottom'),
+    }).addTo(map);
 
     pinnedMarkerRef.current = marker;
 
@@ -2449,7 +2331,7 @@ export function NetworkMap({
     const targetLng = connectTarget.lng;
     const targetLat = connectTarget.lat;
     const place = () => {
-      const point = map.project([targetLng, targetLat]);
+      const point = map.latLngToContainerPoint([targetLat, targetLng]);
       const width = containerRef.current?.clientWidth ?? 800;
       setConnectAnchor({
         x: Math.min(Math.max(point.x, 132), Math.max(132, width - 132)),
@@ -2606,4 +2488,69 @@ export function NetworkMap({
       ) : null}
     </div>
   );
+}
+
+/* ---------- Overlay sync helpers (module scope, Leaflet layers) ---------- */
+
+function syncDraftOverlay(
+  groups: LayerGroups,
+  path: LinkPathPoint[],
+  cursor: { lng: number; lat: number } | null,
+) {
+  const coords: [number, number][] = path.map((point) => [point.lat, point.lng]);
+  if (cursor && coords.length > 0) coords.push([cursor.lat, cursor.lng]);
+  const hasLine = coords.length >= 2;
+  groups.draftGlow.setLatLngs(hasLine ? coords : []);
+  groups.draft.setLatLngs(hasLine ? coords : []);
+  groups.draftGlow.setStyle({ color: '#000000', weight: 10, opacity: hasLine ? 0.25 : 0 });
+  groups.draft.setStyle({
+    color: '#000000',
+    weight: 3,
+    opacity: hasLine ? 0.95 : 0,
+    dashArray: '3 2',
+  });
+}
+
+function syncMeasureOverlay(
+  groups: LayerGroups,
+  points: LinkPathPoint[],
+  cursor: { lng: number; lat: number } | null,
+  mode: MeasureMode,
+  dark: boolean,
+) {
+  if (points.length === 0) {
+    groups.measureArea.clearLayers();
+    groups.measureLine.setLatLngs([]);
+    groups.measureLine.setStyle({ opacity: 0 });
+    return;
+  }
+
+  const base = points.map((point) => [point.lat, point.lng] as [number, number]);
+  const last = base[base.length - 1];
+  const preview =
+    cursor && (Math.abs(cursor.lng - points[points.length - 1].lng) > 1e-12 || Math.abs(cursor.lat - points[points.length - 1].lat) > 1e-12)
+      ? [...base, [cursor.lat, cursor.lng] as [number, number]]
+      : base;
+
+  const closed = mode === 'area' && preview.length >= 3;
+  const ring = closed ? [...preview, preview[0]] : preview;
+
+  groups.measureLine.setLatLngs(ring.length >= 2 ? ring : []);
+  groups.measureLine.setStyle({
+    color: dark ? '#e2e8f0' : '#0f172a',
+    weight: 2.2,
+    opacity: ring.length >= 2 ? 1 : 0,
+    dashArray: '4 3',
+  });
+
+  groups.measureArea.clearLayers();
+  if (closed) {
+    L.polygon(ring, {
+      interactive: false,
+      color: dark ? '#e2e8f0' : '#0f172a',
+      weight: 0,
+      fillColor: dark ? '#e2e8f0' : '#0f172a',
+      fillOpacity: 0.12,
+    }).addTo(groups.measureArea);
+  }
 }

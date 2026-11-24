@@ -926,3 +926,73 @@ html:not(.dark) .link-label {
   color: #fde68a;
   background: rgba(120, 53, 15, 0.85);
 }
+
+/* ---------- Leaflet basemap ---------- */
+.map-frame .leaflet-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #dfe5ec;
+  font-family: var(--font-sans);
+  outline: none;
+  /* Leaflet panes/controls use z-index up to 1000; without a stacking context
+     here they escape and cover the React overlays (search, buttons, info). */
+  z-index: 0;
+}
+
+.dark .map-frame .leaflet-container {
+  background: #0b1220;
+}
+
+/* Raster OSM tiles are light-only; dim them in dark mode for readability. */
+.dark .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.85) saturate(0.75);
+}
+
+.leaflet-marker-icon {
+  background: transparent;
+  border: none;
+}
+
+/* Anchor wrappers: [0,0] iconAnchor puts the point at the icon's top-left,
+   so the inner wrapper shifts the content back by half (or full) its size. */
+.mk-center,
+.mk-bottom {
+  display: inline-block;
+  line-height: 0;
+}
+.mk-center { transform: translate(-50%, -50%); }
+.mk-bottom { transform: translate(-50%, -100%); }
+.mk-center > *,
+.mk-bottom > * { line-height: normal; }
+
+/* Zoom control matching the old glassy ctrl-group look. */
+.leaflet-bar {
+  border: 1px solid rgba(255, 255, 255, 0.75) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 16px 30px -18px rgba(15, 23, 42, 0.55) !important;
+  overflow: hidden;
+  backdrop-filter: blur(14px);
+}
+.leaflet-bar a {
+  background: rgba(255, 255, 255, 0.82) !important;
+  color: #0f172a !important;
+  border-bottom: 1px solid rgba(120, 140, 170, 0.18) !important;
+  width: 30px !important;
+  height: 30px !important;
+  line-height: 30px !important;
+}
+.leaflet-bar a:last-child { border-bottom: none !important; }
+.leaflet-bar a:hover { background: rgba(226, 232, 240, 0.95) !important; }
+.dark .leaflet-bar {
+  background: rgba(15, 20, 33, 0.85) !important;
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  box-shadow: 0 20px 40px -20px rgba(0, 0, 0, 0.9) !important;
+}
+.dark .leaflet-bar a {
+  background: rgba(15, 20, 33, 0.85) !important;
+  color: #e2e8f0 !important;
+  border-bottom-color: rgba(255, 255, 255, 0.09) !important;
+}
+.dark .leaflet-bar a:hover { background: rgba(30, 41, 59, 0.95) !important; }

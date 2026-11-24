@@ -14,6 +14,7 @@ import type {
   OnuInput,
   SubArea,
   SubAreaDeleteResult,
+  SubAreasDeleteResult,
   SubAreaInput,
   Tj,
   TjInput,
@@ -250,6 +251,10 @@ export const api = {
 
   deleteSubArea(id: string): Promise<SubAreaDeleteResult> {
     return request<SubAreaDeleteResult>(`/sub-areas/${id}`, { method: 'DELETE' });
+  },
+
+  deleteSubAreas(areaId: string): Promise<SubAreasDeleteResult> {
+    return request<SubAreasDeleteResult>(`/areas/${areaId}/sub-areas`, { method: 'DELETE' });
   },
 
   olts(areaId?: string): Promise<Olt[]> {

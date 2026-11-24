@@ -157,6 +157,14 @@ export interface SubAreaDeleteResult {
   removed?: { tjs: number; olts: number; onus: number; links: number };
 }
 
+/** Aggregate result of deleting every sub-area under an area. */
+export interface SubAreasDeleteResult {
+  ok: boolean;
+  areaId: string;
+  subAreas: number;
+  removed: { tjs: number; olts: number; onus: number; links: number };
+}
+
 export type EthernetSpeed = '1G' | '10G' | '40G' | '100G';
 
 export type PortStatus = 'free' | 'in_use';
