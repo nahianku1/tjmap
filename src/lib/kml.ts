@@ -813,6 +813,7 @@ export function kmlToMapTransfer(kml: string, context: KmlContext): KmlConversio
       areaName: context.area?.name ?? null,
       subAreaId: context.subArea?.id ?? null,
       subAreaName: context.subArea?.name ?? null,
+      subAreas: context.subArea ? [{ id: context.subArea.id, name: context.subArea.name }] : [],
       olts,
       tjs,
       onus,

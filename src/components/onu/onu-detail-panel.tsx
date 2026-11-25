@@ -853,7 +853,7 @@ function ChainStatusList({ chain }: { chain: OnuChainDiagnosis }) {
       </p>
       {chain.spans.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border px-2 py-2 text-[10px] text-muted-foreground">
-          No fibre span is connected to this ONU.
+          No link is connected to this ONU.
         </p>
       ) : null}
       {chain.spans.map((span) => (

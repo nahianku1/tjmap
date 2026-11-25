@@ -24,6 +24,8 @@ interface MapExportDialogProps {
   /** Optional scope, e.g. a sub-area name. */
   title?: string;
   scopeLabel?: string | null;
+  /** Sub-areas whose device groupings travel with the file. */
+  subAreaCount?: number;
   onExport: (fileName: string) => void;
 }
 
@@ -34,6 +36,7 @@ export function MapExportDialog({
   counts,
   title = 'Export map',
   scopeLabel = null,
+  subAreaCount = 0,
   onExport,
 }: MapExportDialogProps) {
   const [fileName, setFileName] = useState(defaultFileName);
@@ -64,6 +67,9 @@ export function MapExportDialog({
           <DialogDescription>
             Save {counts.olts} OLT · {counts.tjs} TJ · {counts.onus} ONU · {counts.links} links
             {scopeLabel ? ` filed under ${scopeLabel}` : ''} as a JSON snapshot.
+            {subAreaCount > 0
+              ? ` The ${subAreaCount} sub-area${subAreaCount === 1 ? '' : 's'} on this map travel with it, so every device keeps its grouping on import.`
+              : ''}
           </DialogDescription>
         </DialogHeader>
 

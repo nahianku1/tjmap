@@ -4,11 +4,14 @@ import Link from 'next/link';
 import {
   ChevronLeft,
   Download,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   Radio,
   Scissors,
+  Server,
   Upload,
+  User,
   Waypoints,
 } from 'lucide-react';
 import { Brand, BrandMark } from '@/components/brand';
@@ -18,8 +21,11 @@ import { cn } from '@/lib/utils';
 
 interface TopbarProps {
   tjCount: number;
+  oltCount: number;
+  onuCount: number;
   linkCount: number;
   cutCount: number;
+  subAreaCount?: number;
   /** Shown instead of “National FTTH map”, e.g. “Dhaka · Gulshan–Banani”. */
   contextLabel?: string;
   back?: { href: string; label: string };
@@ -33,8 +39,11 @@ interface TopbarProps {
 
 export function Topbar({
   tjCount,
+  oltCount,
+  onuCount,
   linkCount,
   cutCount,
+  subAreaCount,
   contextLabel,
   back,
   sidebarOpen = true,
@@ -116,18 +125,40 @@ export function Topbar({
       </div>
 
       <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
-        <div className="hidden items-center gap-2.5 rounded-xl border border-white/60 bg-white/50 px-3 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground shadow-sm md:flex dark:border-white/10 dark:bg-white/[0.04]">
-          <span className="inline-flex items-center gap-1 text-foreground/85">
-            <Waypoints className="size-3 text-teal-500" />
+        <div className="hidden items-center gap-2 rounded-xl border border-white/60 bg-white/50 px-3 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground shadow-sm 2xl:flex dark:border-white/10 dark:bg-white/[0.04]">
+          <span className="inline-flex items-center gap-1 text-sky-500" title={`${oltCount} OLT cabinets`}>
+            <Server className="size-3" />
+            {oltCount}
+          </span>
+          <span className="h-3 w-px bg-border" />
+          <span className="inline-flex items-center gap-1 text-foreground/85" title={`${tjCount} TJs`}>
+            <Waypoints className="size-3 text-violet-500" />
             {tjCount}
           </span>
           <span className="h-3 w-px bg-border" />
-          <span className="inline-flex items-center gap-1 text-foreground/85">
+          <span className="inline-flex items-center gap-1 text-amber-500" title={`${onuCount} ONUs`}>
+            <User className="size-3" />
+            {onuCount}
+          </span>
+          <span className="h-3 w-px bg-border" />
+          <span className="inline-flex items-center gap-1 text-foreground/85" title={`${linkCount} fibre links`}>
             <Radio className="size-3 text-sky-500" />
             {linkCount}
           </span>
+          {subAreaCount !== undefined ? (
+            <>
+              <span className="h-3 w-px bg-border" />
+              <span className="inline-flex items-center gap-1 text-primary" title={`${subAreaCount} sub-areas`}>
+                <Layers className="size-3" />
+                {subAreaCount}
+              </span>
+            </>
+          ) : null}
           <span className="h-3 w-px bg-border" />
-          <span className={cn('inline-flex items-center gap-1', cutCount > 0 ? 'text-rose-500' : 'text-foreground/85')}>
+          <span
+            className={cn('inline-flex items-center gap-1', cutCount > 0 ? 'text-rose-500' : 'text-foreground/85')}
+            title={`${cutCount} cuts across TJs and links`}
+          >
             <Scissors className="size-3" />
             {cutCount}
           </span>

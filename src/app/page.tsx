@@ -16,7 +16,9 @@ import {
   RefreshCw,
   Scissors,
   Search,
+  Server,
   Trash2,
+  User,
   Waypoints,
   X,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import { ConfirmDialog } from '@/components/map/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { MetricCard } from '@/components/ui/card';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -86,11 +89,12 @@ export default function HomePage() {
       districts.reduce(
         (acc, district) => ({
           areas: acc.areas + district.areaCount,
+          subAreas: acc.subAreas + district.subAreaCount,
           joints: acc.joints + district.tjCount,
-          spans: acc.spans + district.linkCount,
-          cuts: acc.cuts + district.cutCount,
+          olts: acc.olts + district.oltCount,
+          onus: acc.onus + district.onuCount,
         }),
-        { areas: 0, joints: 0, spans: 0, cuts: 0 },
+        { areas: 0, subAreas: 0, joints: 0, olts: 0, onus: 0 },
       ),
     [districts],
   );
@@ -101,7 +105,7 @@ export default function HomePage() {
     try {
       await api.deleteDistrict(toDelete.id);
       toast.success(`${toDelete.name} deleted`, {
-        description: 'Its areas were removed. Terminal joints stay on the national map.',
+        description: 'Its areas were removed. TJs stay on the national map.',
       });
       setToDelete(null);
       await mutate();
@@ -151,7 +155,7 @@ export default function HomePage() {
                 </h1>
                 <p className="mt-2 max-w-xl text-[12.5px] leading-relaxed text-muted-foreground sm:text-sm">
                   Open a district to see its areas, then jump into the live FTTH map for that area with
-                  every joint, link and fibre cut in place.
+                  every TJ, link and fibre cut in place.
                 </p>
               </div>
 
@@ -190,15 +194,31 @@ export default function HomePage() {
               </div>
             </div>
 
-            <div className="relative mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Summary label="Districts" value={districts.length} icon={Layers} tone="text-primary" />
-              <Summary label="Areas" value={totals.areas} icon={Waypoints} tone="text-sky-500" />
-              <Summary label="Joints" value={totals.joints} icon={Cable} tone="text-teal-500" />
-              <Summary
-                label="Cuts"
-                value={totals.cuts}
-                icon={Scissors}
-                tone={totals.cuts > 0 ? 'text-rose-500' : 'text-muted-foreground'}
+            <div className="relative mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+              <MetricCard
+                label="Districts"
+                value={districts.length}
+                icon={Layers}
+                tone="primary"
+                compact
+              />
+              <MetricCard
+                label="Areas"
+                value={totals.areas}
+                icon={Waypoints}
+                tone="sky"
+                detail={`${totals.subAreas} sub-areas`}
+                compact
+              />
+              <MetricCard label="OLTs" value={totals.olts} icon={Server} tone="sky" compact />
+              <MetricCard label="TJs" value={totals.joints} icon={Cable} tone="violet" compact />
+              <MetricCard label="ONUs" value={totals.onus} icon={User} tone="amber" compact />
+              <MetricCard
+                label="Sub-areas"
+                value={totals.subAreas}
+                icon={Layers}
+                tone="violet"
+                compact
               />
             </div>
           </section>
@@ -226,14 +246,14 @@ export default function HomePage() {
                 </p>
               </div>
               <span className="hidden font-mono text-[10px] text-muted-foreground sm:inline">
-                {districts.length} districts · {totals.areas} areas
+                {totals.olts + totals.joints + totals.onus} devices · {totals.subAreas} sub-areas
               </span>
             </div>
 
             {isLoading ? (
               <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
                 {[0, 1, 2, 3, 4, 5, 6, 7].map((index) => (
-                  <Skeleton key={index} className="h-[168px] w-full rounded-3xl" />
+                  <Skeleton key={index} className="h-[194px] w-full rounded-3xl" />
                 ))}
               </div>
             ) : filtered.length === 0 ? (
@@ -282,26 +302,31 @@ export default function HomePage() {
                           </h3>
                           <p className="mt-1 line-clamp-1 text-[10.5px] text-muted-foreground">
                             {district.description ??
-                              `${district.areaCount} ${pluralise(district.areaCount, 'service area')} mapped`}
+                              `${district.areaCount} ${pluralise(district.areaCount, 'service area')} · ${district.subAreaCount} ${pluralise(district.subAreaCount, 'sub-area')}`}
                           </p>
                         </div>
                       </div>
 
-                      <div className="mt-3.5 grid grid-cols-3 gap-2">
+                      <div className="mt-3.5 grid grid-cols-4 gap-1.5">
                         <Mini label="Areas" value={district.areaCount} />
-                        <Mini label="Joints" value={district.tjCount} />
-                        <Mini
-                          label="Cuts"
-                          value={district.cutCount}
-                          tone={district.cutCount > 0 ? 'text-rose-500' : undefined}
-                        />
+                        <Mini label="OLT" value={district.oltCount} tone="text-sky-500" />
+                        <Mini label="TJ" value={district.tjCount} tone="text-violet-500" />
+                        <Mini label="ONU" value={district.onuCount} tone="text-amber-500" />
                       </div>
 
-                      <div className="mt-3 flex items-center justify-between text-[10px] text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Cable className="size-3" />
-                          {district.linkCount} links
-                        </span>
+                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/50 pt-3 text-[10px] dark:border-white/[0.06]">
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <span className="inline-flex items-center gap-1">
+                            <Cable className="size-3" />
+                            {district.linkCount}
+                          </span>
+                          {district.cutCount + district.cutLinkCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-rose-500">
+                              <Scissors className="size-3" />
+                              {district.cutCount + district.cutLinkCount}
+                            </span>
+                          ) : null}
+                        </div>
                         <span className="inline-flex items-center gap-1 font-semibold text-primary transition-all duration-300 group-hover:gap-1.5">
                           Open areas
                           <ChevronRight className="size-3.5" />
@@ -384,37 +409,11 @@ export default function HomePage() {
           if (!open) setToDelete(null);
         }}
         title={`Delete ${toDelete?.name ?? 'district'}?`}
-        description="Every area inside this district is removed. Terminal joints stay on the national map but become unassigned."
+        description="Every area inside this district is removed. TJs stay on the national map but become unassigned."
         confirmLabel="Delete district"
         loading={deleting}
         onConfirm={confirmDelete}
       />
-    </div>
-  );
-}
-
-function Summary({
-  label,
-  value,
-  icon: Icon,
-  tone,
-}: {
-  label: string;
-  value: number;
-  icon: React.ComponentType<{ className?: string }>;
-  tone: string;
-}) {
-  return (
-    <div className="flex items-center gap-2.5 rounded-2xl border border-white/55 bg-white/50 px-3 py-2 dark:border-white/[0.07] dark:bg-white/[0.03]">
-      <span className={cn('grid size-8 place-items-center rounded-xl bg-white/60 dark:bg-white/[0.06]', tone)}>
-        <Icon className="size-3.5" />
-      </span>
-      <div className="min-w-0">
-        <p className="font-display text-[17px] font-semibold leading-none">{value}</p>
-        <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-          {label}
-        </p>
-      </div>
     </div>
   );
 }

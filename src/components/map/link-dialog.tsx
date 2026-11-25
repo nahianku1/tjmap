@@ -219,7 +219,7 @@ export function LinkDialog({
   const [toKey, setToKey] = useState('');
   const [fibreId, setFibreId] = useState('');
   const [coreCount, setCoreCount] = useState('4');
-  const [attenuation, setAttenuation] = useState('0.5');
+  const [attenuation, setAttenuation] = useState('0.35');
   const [spliceCount, setSpliceCount] = useState('2');
   const [connectionLoss, setConnectionLoss] = useState('0.2');
   const [rows, setRows] = useState<CoreRow[]>([]);
@@ -240,7 +240,7 @@ export function LinkDialog({
     setToKey('');
     setFibreId('');
     setCoreCount('4');
-    setAttenuation('0.5');
+    setAttenuation('0.35');
     setSpliceCount('2');
     setConnectionLoss('0.2');
     setRows([]);
@@ -271,7 +271,7 @@ export function LinkDialog({
       );
       setFibreId(link.fibreId);
       setCoreCount(String(link.coreCount || link.cores.length || 0));
-      setAttenuation(String(link.attenuationDbPerKm ?? 0.5));
+      setAttenuation(String(link.attenuationDbPerKm ?? 0.35));
       setSpliceCount(String(link.spliceCount ?? 2));
       setConnectionLoss(String(link.connectionLossDb ?? 0.2));
       setColor(link.color ?? null);
@@ -286,7 +286,7 @@ export function LinkDialog({
     setToKey(keyOf(to));
     setFibreId('');
     setCoreCount('4');
-    setAttenuation('0.5');
+    setAttenuation('0.35');
     setSpliceCount('2');
     setConnectionLoss('0.2');
     setColor(null);
@@ -361,7 +361,7 @@ export function LinkDialog({
       const parsed = Number(value);
       return Number.isFinite(parsed) ? parsed : fallback;
     };
-    const attenuationDbPerKm = Math.min(Math.max(num(attenuation, 0.5), 0), 5);
+    const attenuationDbPerKm = Math.min(Math.max(num(attenuation, 0.35), 0), 5);
     const splices = Math.max(0, Math.round(num(spliceCount, 2)));
     const connectionLossDb = Math.min(Math.max(num(connectionLoss, 0.2), 0), 20);
     const lengthM = distance ?? link?.lengthM ?? null;
@@ -615,7 +615,7 @@ export function LinkDialog({
     const payload = {
       fibreId: fibreId.trim(),
       coreCount: cores.length,
-      attenuationDbPerKm: Number.isFinite(Number(attenuation)) ? Number(attenuation) : 0.5,
+      attenuationDbPerKm: Number.isFinite(Number(attenuation)) ? Number(attenuation) : 0.35,
       spliceCount: Number.isFinite(Number(spliceCount)) ? Math.max(0, Math.round(Number(spliceCount))) : 2,
       connectionLossDb: Number.isFinite(Number(connectionLoss)) ? Number(connectionLoss) : 0.2,
       color: color ?? null,
@@ -669,8 +669,8 @@ export function LinkDialog({
             {editing
               ? 'Inspect this fibre and map its cores to the devices at each end.'
               : type === 'core'
-                ? 'Connect any two devices — terminal joints, OLT cabinets or subscriber ONUs. This cable starts with 12 standard cores; add or delete strands and give each core a name, colour and connection state.'
-                : 'Connect any two devices — terminal joints, OLT cabinets or subscriber ONUs. This cable starts with one 12-core tube in the TIA colour code; add whole tubes and give each core a name, colour and connection state.'}
+                ? 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with 12 standard cores; add or delete strands and give each core a name, colour and connection state.'
+                : 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with one 12-core tube in the TIA colour code; add whole tubes and give each core a name, colour and connection state.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -723,12 +723,12 @@ export function LinkDialog({
               <Label htmlFor="link-from-device">From device</Label>
               <Select value={fromKey} onValueChange={setFromKey} disabled={editing}>
                 <SelectTrigger id="link-from-device">
-                  <SelectValue placeholder="Pick a joint, OLT or ONU" />
+                  <SelectValue placeholder="Pick a TJ, OLT or ONU" />
                 </SelectTrigger>
                 <SelectContent>
                   {tjs.length > 0 ? (
                     <SelectGroup>
-                      <SelectLabel>Terminal joints</SelectLabel>
+                      <SelectLabel>TJs</SelectLabel>
                       {tjs.map((tj) => (
                         <SelectItem key={tj.id} value={`tj:${tj.id}`}>
                           {tj.code}
@@ -773,12 +773,12 @@ export function LinkDialog({
               <Label htmlFor="link-to-device">To device</Label>
               <Select value={toKey} onValueChange={setToKey} disabled={editing}>
                 <SelectTrigger id="link-to-device">
-                  <SelectValue placeholder="Pick a joint, OLT or ONU" />
+                  <SelectValue placeholder="Pick a TJ, OLT or ONU" />
                 </SelectTrigger>
                 <SelectContent>
                   {tjs.length > 0 ? (
                     <SelectGroup>
-                      <SelectLabel>Terminal joints</SelectLabel>
+                      <SelectLabel>TJs</SelectLabel>
                       {tjs.map((tj) => (
                         <SelectItem key={tj.id} value={`tj:${tj.id}`}>
                           {tj.code}
@@ -866,7 +866,7 @@ export function LinkDialog({
               </SelectContent>
             </Select>
             <p className="text-[10px] text-muted-foreground">
-              Files this span under a sub-area for filtering. Device placement is unchanged.
+              Files this link under a sub-area for filtering. Device placement is unchanged.
             </p>
           </div>
 
@@ -927,7 +927,7 @@ export function LinkDialog({
                   Optical chain · live
                 </p>
                 <span className="font-mono text-[11.5px] font-semibold text-amber-700 dark:text-amber-300">
-                  {opticalChain.spanLoss.totalLossDb.toFixed(2)} dB this span
+                  {opticalChain.spanLoss.totalLossDb.toFixed(2)} dB this link
                 </span>
               </div>
               <p className="mt-1 font-mono text-[9.5px] text-muted-foreground">
@@ -965,12 +965,12 @@ export function LinkDialog({
                   </div>
                 ) : (
                   <p className="mt-1.5 text-[10px] text-muted-foreground">
-                    No connected ONU route crosses this span yet.
+                    No connected ONU route crosses this link yet.
                   </p>
                 )
               ) : (
                 <p className="mt-1.5 text-[10px] text-muted-foreground">
-                  Connected ONU power previews once this span is saved.
+                  Connected ONU power previews once this link is saved.
                 </p>
               )}
             </div>
@@ -1575,7 +1575,14 @@ function coreOptions(
     const cores = tj.cores ?? [];
     const coreLabels = new Set(cores.map((core) => core.label));
     const feeds = splitterFeedLabels(tj);
+    // A joint can carry several splitters; every leg is connectable, labelled with
+    // the splitter it belongs to so parallel splitters stay distinguishable.
+    const splitters = tj.splitters?.length ? tj.splitters : tj.splitter ? [tj.splitter] : [];
+    // A splitter joint exposes only its feed strands (S1, S2 …); the cable's
+    // other cores are not part of it.
+    const splitterJoint = splitters.some((splitter) => splitter?.enabled);
     cores.forEach((core) => {
+      if (splitterJoint && !feeds.has(core.label)) return;
       push(
         core.label,
         feeds.has(core.label) ? 'splitter input' : 'core',
@@ -1589,9 +1596,6 @@ function coreOptions(
       }
     });
 
-    // A joint can carry several splitters; every leg is connectable, labelled with
-    // the splitter it belongs to so parallel splitters stay distinguishable.
-    const splitters = tj.splitters?.length ? tj.splitters : tj.splitter ? [tj.splitter] : [];
     splitters.forEach((splitter, index) => {
       if (!splitter?.enabled) return;
       const hint = `splitter ${index + 1}${splitter.ratio ? ` · ${splitter.ratio}` : ''}`;

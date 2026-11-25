@@ -65,7 +65,7 @@ export function OltFrontPanel({ ports, links = [], oltId, code, className }: Olt
         <title>
           {port.label}
           {port.name ? ` · ${port.name}` : ''} ·{' '}
-          {live ? `connected${port.joints ? ` (${port.joints} joints)` : ''}` : 'disconnected'}
+          {live ? `connected${port.joints ? ` (${port.joints} TJs)` : ''}` : 'disconnected'}
         </title>
         {live ? (
           <g>

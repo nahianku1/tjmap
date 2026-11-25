@@ -24,9 +24,9 @@ const jetbrains = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Fibre Atlas — FTTH Terminal Joint Monitoring',
+  title: 'Fibre Atlas — FTTH TJ Monitoring',
   description:
-    'Map, inspect and maintain every terminal joint across your FTTH network in Bangladesh.',
+    'Map, inspect and maintain every TJ across your FTTH network in Bangladesh.',
 };
 
 export const viewport: Viewport = {

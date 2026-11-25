@@ -119,11 +119,14 @@ export function devicePorts(
       });
     });
 
-    // Cores that belong to no enabled splitter still need a pickable row.
-    (tj.cores ?? []).forEach((core) => {
-      if (grouped.has(core.label)) return;
-      push(core.label, 'input core', tjCoreUnavailable(core, feeds), core.color ?? null, 'Input cores');
-    });
+    // A splitter joint carries only its feed strands. A joint without splitters
+    // lists every core that belongs to no splitter.
+    if (!splitters.some((splitter) => splitter?.enabled)) {
+      (tj.cores ?? []).forEach((core) => {
+        if (grouped.has(core.label)) return;
+        push(core.label, 'input core', tjCoreUnavailable(core, feeds), core.color ?? null, 'Input cores');
+      });
+    }
     // Older rows may record a splitter feed without a matching core entry; it is
     // still that splitter's one input port, so it must stay connectable.
     feeds.forEach((label) => {

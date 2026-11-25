@@ -30,7 +30,7 @@ const CORE_W = 64;
 const CORES_PER_ROW = 8;
 
 const TYPE_TITLE: Record<TjType, string> = {
-  box: 'TERMINAL JOINT · TJ-48 CLOSURE',
+  box: 'TJ · TJ-48 CLOSURE',
   cut: 'FIBRE CUT · REPAIR CLOSURE',
   pon_power: 'PON POWER · OPTICAL TEST POINT',
 };
@@ -151,7 +151,24 @@ export function TjFrontPanel({
   const activeIndex = splitterLayout ? Math.min(selected, splitters.length - 1) : 0;
   const activeSplitter = splitterLayout ? splitters[activeIndex] : null;
 
-  const liveFeeds = cores.filter(isLive).length;
+  // A splitter is fed by exactly one strand: its own input core. The joint's
+  // other cores belong to the incoming cable, so they must never be drawn as
+  // extra feeds into the PLC module.
+  const splitterFeeds: Core[] = splitterLayout
+    ? splitters.map((splitter) => {
+        const found = cores.find((core) => core.label === splitter.inputCoreLabel);
+        return (
+          found ?? {
+            label: splitter.inputCoreLabel,
+            color: '',
+            count: 1,
+            status: 'free' as const,
+          }
+        );
+      })
+    : [];
+
+  const liveFeeds = (splitterLayout ? splitterFeeds : cores).filter(isLive).length;
   const activeLegs = activeSplitter?.outputs ?? [];
   const liveLegs = activeLegs.filter((core) => core.status === 'in_use').length;
   const damagedFromCores = cores.filter((core) => core.status === 'damaged').length;
@@ -193,9 +210,12 @@ export function TjFrontPanel({
   const hiddenCores = splitterLayout ? 0 : cores.length - coreSlots;
   const coreRows = Math.max(1, Math.ceil((coreSlots + (hiddenCores > 0 ? 1 : 0)) / CORES_PER_ROW));
 
-  const feedsVisible = Math.min(cores.length, 4);
+  const feedsVisible = Math.min(splitterFeeds.length, 4);
   const feedsBottom =
-    FEED_TOP + (Math.max(1, feedsVisible) - 1) * FEED_PITCH + 28 + (cores.length > feedsVisible ? 16 : 0);
+    FEED_TOP +
+    (Math.max(1, feedsVisible) - 1) * FEED_PITCH +
+    28 +
+    (splitterFeeds.length > feedsVisible ? 16 : 0);
   const stackBottom = multipleSplitters
     ? SPLITTER_Y + splitters.length * SPLITTER_CARD_H + (splitters.length - 1) * SPLITTER_CARD_GAP
     : SPLITTER_Y + SPLITTER_H;
@@ -236,12 +256,12 @@ export function TjFrontPanel({
         : '#4ade80'
       : '#5c7088';
 
-  const feedRows = cores.slice(0, feedsVisible).map((core, index) => ({
+  const feedRows = splitterFeeds.slice(0, feedsVisible).map((core, index) => ({
     core,
     y: FEED_TOP + index * FEED_PITCH,
     live: isLive(core),
   }));
-  const hiddenFeeds = cores.length - feedRows.length;
+  const hiddenFeeds = splitterFeeds.length - feedRows.length;
 
   function selectSplitter(index: number) {
     setSelected(index);

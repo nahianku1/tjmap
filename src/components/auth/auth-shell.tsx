@@ -8,7 +8,7 @@ const FEATURES = [
   {
     icon: MapPinned,
     title: 'Geospatial truth',
-    body: 'Every joint plotted on a live national map with PostGIS precision.',
+    body: 'Every TJ plotted on a live national map with PostGIS precision.',
   },
   {
     icon: Network,
@@ -43,7 +43,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
               Divisional FTTH operations
             </div>
             <h1 className="mt-5 font-display text-[34px] font-semibold leading-[1.12] tracking-tight text-balance">
-              Every terminal joint,
+              Every PON devices,
               <br />
               on one <span className="text-gradient">living map.</span>
             </h1>
@@ -124,7 +124,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
 
               <div className="mt-1 grid grid-cols-3 gap-2 border-t border-white/50 pt-3 dark:border-white/10">
                 {[
-                  { value: '21', label: 'Terminal joints' },
+                  { value: '21', label: 'TJs' },
                   { value: '24', label: 'Fibre links' },
                   { value: '2', label: 'Active cuts' },
                 ].map((stat) => (

@@ -109,7 +109,11 @@ export function CoreEditor({
         const status = core.status ?? 'free'; // default to free
         const isFree = status === 'free';
         const isDamaged = status === 'damaged';
-        const override = labelOverrides?.[core.label];
+        // Splitter feeds are named by splitter order (S1, S2 …) and carry no
+        // colour, even when the stored label is still a colour name.
+        const override =
+          labelOverrides?.[core.label] ??
+          (splitterCoreLabel && core.label === splitterCoreLabel ? core.label : undefined);
 
         return (
           <div
@@ -202,9 +206,11 @@ export function CoreEditor({
                   />
                   {isFree ? 'Free' : isDamaged ? 'Cut' : 'In Use'}
                 </span>
-                <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 text-[10.5px] font-semibold text-violet-700 dark:text-violet-300">
-                  ⚡ Splitter input
-                </span>
+                {core.label === splitterCoreLabel ? (
+                  <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 text-[10.5px] font-semibold text-violet-700 dark:text-violet-300">
+                    ⚡ Splitter input
+                  </span>
+                ) : null}
               </>
             )}
 

@@ -94,8 +94,12 @@ export interface District {
   zoom: number | null;
   bounds: Bounds | null;
   areaCount: number;
+  subAreaCount: number;
   tjCount: number;
+  oltCount: number;
+  onuCount: number;
   cutCount: number;
+  cutLinkCount: number;
   linkCount: number;
   createdAt: string;
   updatedAt: string;
@@ -114,8 +118,12 @@ export interface Area {
   lng: number | null;
   zoom: number | null;
   bounds: Bounds | null;
+  subAreaCount: number;
   tjCount: number;
+  oltCount: number;
+  onuCount: number;
   cutCount: number;
+  cutLinkCount: number;
   linkCount: number;
   createdAt: string;
   updatedAt: string;

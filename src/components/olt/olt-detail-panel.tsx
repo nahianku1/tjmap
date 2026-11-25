@@ -155,8 +155,8 @@ export function OltDetailPanel({
                                 ponPortOccupancy(port, ponOnuCapacity(olt.oltType)).full
                                   ? `This port serves its ${ponPortOccupancy(port, ponOnuCapacity(olt.oltType)).capacity}-ONU limit`
                                   : port.status === 'in_use'
-                                    ? `${port.joints ?? 1} joints served`
-                                    : 'No joints use this port'
+                                    ? `${port.joints ?? 1} TJs served`
+                                    : 'No TJs use this port'
                               }
                               className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
                                 ponPortOccupancy(port, ponOnuCapacity(olt.oltType)).full
@@ -198,7 +198,7 @@ export function OltDetailPanel({
                   <span className="flex shrink-0 items-center gap-1">
                     <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
                       <Cable className="size-3" />
-                      {olt.tjCount} joints
+                      {olt.tjCount} TJs
                     </span>
                     <Button
                       variant="ghost"

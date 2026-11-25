@@ -48,10 +48,10 @@ export function MapOverlay({ mode, tjs, links, onCancelMode }: MapOverlayProps) 
                   {mode === 'add-olt'
                     ? 'Place a new OLT cabinet'
                     : mode === 'add-cut-tj'
-                      ? 'Place a new fibre cut joint'
+                      ? 'Place a new fibre cut TJ'
                       : mode === 'add-onu'
                         ? 'Place a new ONU'
-                        : 'Place a new normal terminal joint'}
+                        : 'Place a new normal TJ'}
                 </p>
                 <p className="mt-0.5 text-[10.5px] leading-snug text-muted-foreground">
                   {mode === 'add-olt'
@@ -84,7 +84,7 @@ export function MapOverlay({ mode, tjs, links, onCancelMode }: MapOverlayProps) 
           </div>
 
           <div className="grid grid-cols-4 divide-x divide-border/60 border-y border-border/60">
-            <Stat label="Joints" value={tjs.length} tone="text-primary" />
+            <Stat label="TJs" value={tjs.length} tone="text-primary" />
             <Stat label="Links" value={links.length} tone="text-sky-500" />
             <Stat label="Cores" value={cores} tone="text-violet-500" />
             <Stat label="Cuts" value={cuts + cutSpans} tone={cuts + cutSpans > 0 ? 'text-rose-500' : 'text-foreground'} />
@@ -93,7 +93,7 @@ export function MapOverlay({ mode, tjs, links, onCancelMode }: MapOverlayProps) 
           <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 px-3 py-2.5 text-[9.5px] text-muted-foreground">
             <Legend color="#000000" label="Active link" />
             <Legend color="#fb7185" label="Cut link" dashed />
-            <Legend color="#22d3ee" label="Joint" dot />
+            <Legend color="#22d3ee" label="TJ" dot />
             <Legend color="#a78bfa" label="Splitter" dot />
             <Legend color="#0ea5e9" label="OLT cabinet" dot />
             <Legend color="#f59e0b" label="ONU" dot />
@@ -103,7 +103,7 @@ export function MapOverlay({ mode, tjs, links, onCancelMode }: MapOverlayProps) 
 
       <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/60 bg-white/60 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-muted-foreground backdrop-blur sm:flex dark:border-white/10 dark:bg-slate-950/60">
         <MousePointerClick className="size-3" />
-        Click a joint, OLT, ONU or link to inspect
+        Click a TJ, OLT, ONU or link to inspect
       </div>
 
       <div className="pointer-events-none absolute right-4 top-4 z-[5] hidden items-center gap-1.5 lg:flex">
@@ -114,7 +114,7 @@ export function MapOverlay({ mode, tjs, links, onCancelMode }: MapOverlayProps) 
         {cuts > 0 ? (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-rose-500 backdrop-blur">
             <Scissors className="size-3" />
-            {cuts} cut joint{cuts === 1 ? '' : 's'}
+            {cuts} cut TJ{cuts === 1 ? '' : 's'}
           </span>
         ) : null}
       </div>

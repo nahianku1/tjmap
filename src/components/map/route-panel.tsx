@@ -493,21 +493,21 @@ export function RoutePanel({
               ))}
             </div>
             <p className="mt-1 font-mono text-[9px] text-muted-foreground">
-              {route.hops.length} span{route.hops.length === 1 ? '' : 's'} · cable{' '}
+              {route.hops.length} link{route.hops.length === 1 ? '' : 's'} · cable{' '}
               {route.cableLossDb.toFixed(2)} dB
               {route.splitterLossDb > 0 ? ` · splitters ${route.splitterLossDb.toFixed(2)} dB` : ''}
             </p>
             {route.crossesCut ? (
               <p className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-rose-500/10 px-2 py-1 text-[9.5px] font-semibold text-rose-500">
                 <TriangleAlert className="size-3" />
-                Only usable path crosses spans marked as cut
+                Only usable path crosses links marked as cut
               </p>
             ) : null}
           </div>
         ) : start && target ? (
           <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 text-[10px] leading-snug text-amber-700 dark:text-amber-300">
             No cable path connects {startName ?? 'start'} to {targetName ?? 'target'}. Check that the
-            joints between them are linked.
+            TJs between them are linked.
           </div>
         ) : null}
 

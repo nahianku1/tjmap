@@ -51,7 +51,7 @@ export function CutDialog({ tj, open, onOpenChange, onSaved }: CutDialogProps) {
         cutSeverity: cut ? severity : null,
       });
       toast.success(cut ? `Cut recorded on ${saved.code}` : `${saved.code} restored`, {
-        description: cut ? 'The map now flags this joint as cut.' : 'Joint is back in service.',
+        description: cut ? 'The map now flags this TJ as cut.' : 'TJ is back in service.',
       });
       onSaved(saved);
       onOpenChange(false);

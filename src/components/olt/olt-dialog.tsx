@@ -84,8 +84,8 @@ function PortStatusPill({ port, capacity }: { port: PonPort; capacity: number })
           full
             ? `This port serves its ${capacity}-ONU limit`
             : inUse
-              ? `${port.joints ?? 1} joints served`
-              : 'No joints use this port'
+              ? `${port.joints ?? 1} TJs served`
+              : 'No TJs use this port'
         }
         className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
           full
@@ -264,7 +264,7 @@ export function OltDialog({
       };
       const saved = olt ? await api.updateOlt(olt.id, payload) : await api.createOlt(payload);
       toast.success(olt ? `${saved.name} updated` : `${saved.name} added`, {
-        description: olt ? 'OLT details saved.' : 'Pick it on a joint to set its PON port.',
+        description: olt ? 'OLT details saved.' : 'Pick it on a TJ to set its PON port.',
       });
       onSaved(saved, olt ? 'update' : 'create');
       onOpenChange(false);
@@ -316,7 +316,7 @@ export function OltDialog({
       <DialogContent className="max-w-lg">        <DialogHeader>
           <DialogTitle>{olt ? `Edit ${olt.name}` : 'New OLT'}</DialogTitle>
           <DialogDescription>
-            An OLT carries its PON ports with output power. Joints pick an OLT from this list.
+            An OLT carries its PON ports with output power. TJs pick an OLT from this list.
           </DialogDescription>
           {draftPoint && !olt ? (
             <p className="rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1.5 font-mono text-[10.5px] text-sky-800 dark:text-sky-200">

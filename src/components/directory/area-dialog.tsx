@@ -79,7 +79,7 @@ export function AreaDialog({
         ? await api.updateArea(area.id, payload)
         : await api.createArea(districtId, payload);
       toast.success(area ? `${saved.name} updated` : `${saved.name} added to ${districtName}`, {
-        description: area ? 'Area details saved.' : 'Assign terminal joints to it from the map.',
+        description: area ? 'Area details saved.' : 'Assign TJs to it from the map.',
       });
       onSaved(saved, area ? 'update' : 'create');
       onOpenChange(false);
@@ -96,7 +96,7 @@ export function AreaDialog({
         <DialogHeader>
           <DialogTitle>{area ? `Edit ${area.name}` : `New area in ${districtName}`}</DialogTitle>
           <DialogDescription>
-            Areas are the map you drill into — every terminal joint belongs to one area.
+            Areas are the map you drill into — every TJ belongs to one area.
           </DialogDescription>
         </DialogHeader>
 
@@ -131,7 +131,7 @@ export function AreaDialog({
             <Label htmlFor="area-description">Description</Label>
             <Textarea
               id="area-description"
-              placeholder="8 joints, 2 splitters, fibre cut risk along the flyover…"
+              placeholder="8 TJs, 2 splitters, fibre cut risk along the flyover…"
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               className="min-h-[70px]"

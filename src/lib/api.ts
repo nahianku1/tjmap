@@ -106,8 +106,16 @@ export function scheduleSilentRefresh(expiresInSeconds: number) {
   if (refreshTimer) clearTimeout(refreshTimer);
   const delay = Math.max(30, expiresInSeconds - 120) * 1000;
   refreshTimer = setTimeout(() => {
-    void refreshSession().catch(() => undefined);
+    void refreshSession().catch(() => scheduleRefreshRetry());
   }, delay);
+}
+
+/** A silent refresh that failed on the network (not on auth) tries again shortly. */
+function scheduleRefreshRetry(delaySeconds = 60) {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    void refreshSession().catch(() => scheduleRefreshRetry());
+  }, delaySeconds * 1000);
 }
 
 export function stopSilentRefresh() {

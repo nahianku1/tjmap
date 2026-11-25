@@ -82,6 +82,12 @@ interface NetworkMapProps {
   onSelectTj: (id: string) => void;
   onSelectLink: (id: string) => void;
   onMapClick: (point: { lng: number; lat: number }) => void;
+  /** Latest pointer position over the map, or null once it leaves; used to paste. */
+  onPointerMove?: (point: { lat: number; lng: number } | null) => void;
+  /** Ctrl/⌘-clicked device: toggled in the copy selection, panel stays closed. */
+  onCtrlSelectDevice?: (device: { kind: DeviceKind; id: string }) => void;
+  /** Ids in the copy selection, drawn with the copy-ready ring. */
+  copySelectedIds?: Set<string>;
   /** Waypoints of the cable route being drawn for a link. */
   drawPath?: LinkPathPoint[];
   onDrawPoint?: (point: { lng: number; lat: number }) => void;
@@ -271,6 +277,36 @@ function linkBaseColor(link: FibreLink, dark: boolean): string {
   return link.color ?? '#000000';
 }
 
+/** Blends a hex colour toward white (ratio > 0) or black (ratio < 0). */
+function mixHex(hex: string, ratio: number): string {
+  const value = hex.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(value)) return hex;
+  const target = ratio >= 0 ? 255 : 0;
+  const amount = Math.abs(ratio);
+  const channels = [0, 2, 4].map((offset) => {
+    const channel = parseInt(value.slice(offset, offset + 2), 16);
+    return Math.round(channel + (target - channel) * amount)
+      .toString(16)
+      .padStart(2, '0');
+  });
+  return `#${channels.join('')}`;
+}
+
+/**
+ * Colour of the travelling dashes drawn over a span. A span with no custom
+ * colour keeps the default cyan; a coloured span gets a tint away from its own
+ * colour, otherwise the dashes would sit invisibly on a line of the same colour
+ * and the animated pattern would read as a solid stroke.
+ */
+function linkFlowColor(link: FibreLink): string {
+  if (!link.color) return '#67e8f9';
+  const value = link.color.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(value)) return '#67e8f9';
+  const [red, green, blue] = [0, 2, 4].map((offset) => parseInt(value.slice(offset, offset + 2), 16));
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return mixHex(link.color, luminance > 0.6 ? -0.45 : 0.6);
+}
+
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
     switch (character) {
@@ -419,6 +455,9 @@ export function NetworkMap({
   onSelectTj,
   onSelectLink,
   onMapClick,
+  onPointerMove,
+  onCtrlSelectDevice,
+  copySelectedIds,
   drawPath = [],
   onDrawPoint,
   onMoveDrawPoint,
@@ -463,6 +502,8 @@ export function NetworkMap({
   const routeStartMarkerRef = useRef<L.Marker | null>(null);
   const routeTargetMarkerRef = useRef<L.Marker | null>(null);
   const routeOverlayRef = useRef<MapRouteOverlay | null>(routeOverlay);
+  const pointerMoveRef = useRef(onPointerMove);
+  pointerMoveRef.current = onPointerMove;
   const { resolvedTheme } = useTheme();
   const [ready, setReady] = useState(false);
   const [zoomVersion, setZoomVersion] = useState(0);
@@ -703,6 +744,7 @@ export function NetworkMap({
     onRouteDevice,
     onToggleSelectDevice,
     onSelectDevicesInBox,
+    onCtrlSelectDevice,
   });
   const drawCallbacks = useRef({ onDrawPoint, onMoveDrawPoint, onFinishDraw });
   drawCallbacks.current = { onDrawPoint, onMoveDrawPoint, onFinishDraw };
@@ -720,6 +762,7 @@ export function NetworkMap({
     onRouteDevice,
     onToggleSelectDevice,
     onSelectDevicesInBox,
+    onCtrlSelectDevice,
   };
   routeOverlayRef.current = routeOverlay;
 
@@ -826,6 +869,7 @@ export function NetworkMap({
       maxBounds: MAX_BOUNDS,
       zoomSnap: 0.25,
       zoomDelta: 0.5,
+      zoomControl: false,
       attributionControl: true,
       boxZoom: false,
       preferCanvas: true,
@@ -856,7 +900,6 @@ export function NetworkMap({
     };
     const rafId = requestAnimationFrame(resizeMap);
     window.addEventListener('resize', resizeMap);
-    L.control.zoom({ position: 'bottomright' }).addTo(map);
 
     // Vector overlay groups, bottom to top — same stacking as the old GL layers.
     const groups: LayerGroups = {
@@ -907,6 +950,10 @@ export function NetworkMap({
         justDraggedRef.current = false;
         return;
       }
+      // Ctrl/⌘-click only ever picks a device to copy; a link or the bare map
+      // must not react to it.
+      const native = event.originalEvent as MouseEvent | undefined;
+      if (native?.ctrlKey || native?.metaKey) return;
       const point = { lng: event.latlng.lng, lat: event.latlng.lat };
       if (measureModeRef.current !== 'none') {
         appendMeasureRef.current(point);
@@ -1059,6 +1106,7 @@ export function NetworkMap({
 
     let cursorRaf = 0;
     map.on('mousemove', (event) => {
+      pointerMoveRef.current?.({ lat: event.latlng.lat, lng: event.latlng.lng });
       const point = event.containerPoint;
       if (boxSelectStart) {
         const dx = Math.abs(point.x - boxSelectStart.x);
@@ -1139,6 +1187,10 @@ export function NetworkMap({
       }
     });
 
+    // Leaving the map (not merely a marker) clears the paste point.
+    const handlePointerLeave = () => pointerMoveRef.current?.(null);
+    containerRef.current?.addEventListener('mouseleave', handlePointerLeave);
+
     const observer = new ResizeObserver(() => map.invalidateSize());
     observer.observe(containerRef.current);
 
@@ -1154,6 +1206,7 @@ export function NetworkMap({
       map.off('zoomend', onViewChange);
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resizeMap);
+      containerRef.current?.removeEventListener('mouseleave', handlePointerLeave);
       observer.disconnect();
       markerRef.current.forEach((entry) => entry.marker.remove());
       markerRef.current.clear();
@@ -1313,7 +1366,7 @@ export function NetworkMap({
             opacity: 0.95,
           }),
           flow: mk(groups.flow, zoomWidth(zoom, [[6, 0.7], [12, 1.5]]), {
-            color: link.color ?? '#67e8f9',
+            color: linkFlowColor(link),
             opacity: link.status === 'active' ? 0.85 : 0,
             dashArray: '1 4',
           }),
@@ -1347,7 +1400,7 @@ export function NetworkMap({
             dashArray: isCut ? '3 2' : undefined,
           });
           set.flow.setStyle({
-            color: link.color ?? '#67e8f9',
+            color: linkFlowColor(link),
             opacity: link.status === 'active' ? 0.85 : 0,
             weight: zoomWidth(zoom, [[6, 0.7], [12, 1.5]]),
           });
@@ -1695,6 +1748,10 @@ export function NetworkMap({
         element.addEventListener('click', (event) => {
           event.stopPropagation();
           if (dragged) return;
+          if (event.ctrlKey || event.metaKey) {
+            callbacks.current.onCtrlSelectDevice?.({ kind: 'tj', id: tj.id });
+            return;
+          }
           if (event.shiftKey || modeRef.current === 'select') {
             callbacks.current.onToggleSelectDevice?.({ kind: 'tj', id: tj.id });
             return;
@@ -1720,6 +1777,15 @@ export function NetworkMap({
             return;
           }
           callbacks.current.onSelectTj(tj.id);
+        });
+
+        // macOS reports Ctrl+click as a context menu rather than a click, so the
+        // same copy selection is taken from there too.
+        element.addEventListener('contextmenu', (event) => {
+          if (!event.ctrlKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          callbacks.current.onCtrlSelectDevice?.({ kind: 'tj', id: tj.id });
         });
 
         const created = makeMarker(map, tj.lat, tj.lng, element, 'center', canDragDevice);
@@ -1778,11 +1844,15 @@ export function NetworkMap({
       element.style.setProperty('--core-color', primaryCore(tj.cores));
       element.innerHTML = buildMarkerContent(tj);
       const isMulti = selectedDeviceIds?.has(tj.id) ?? false;
+      const isCopyReady = copySelectedIds?.has(tj.id) ?? false;
       element.classList.toggle('is-multi-selected', isMulti);
+      element.classList.toggle('is-copy-selected', isCopyReady);
       element.classList.toggle('is-selected', tj.id === selectedTjId || isMulti);
-      entry.marker.setZIndexOffset(isMulti ? 25 : tj.id === selectedTjId ? 6 : 0);
+      entry.marker.setZIndexOffset(
+        isMulti ? 25 : isCopyReady ? 24 : tj.id === selectedTjId ? 6 : 0,
+      );
     });
-  }, [tjs, selectedTjId, selectedDeviceIds, ready, canDragDevice]);
+  }, [tjs, selectedTjId, selectedDeviceIds, copySelectedIds, ready, canDragDevice]);
 
   // Sync OLT cabinet markers.
   useEffect(() => {
@@ -1810,6 +1880,10 @@ export function NetworkMap({
         element.addEventListener('click', (event) => {
           event.stopPropagation();
           if (dragged) return;
+          if (event.ctrlKey || event.metaKey) {
+            callbacks.current.onCtrlSelectDevice?.({ kind: 'olt', id: olt.id });
+            return;
+          }
           if (event.shiftKey || modeRef.current === 'select') {
             callbacks.current.onToggleSelectDevice?.({ kind: 'olt', id: olt.id });
             return;
@@ -1835,6 +1909,14 @@ export function NetworkMap({
             return;
           }
           callbacks.current.onSelectOlt(olt.id);
+        });
+
+        // macOS reports Ctrl+click as a context menu rather than a click.
+        element.addEventListener('contextmenu', (event) => {
+          if (!event.ctrlKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          callbacks.current.onCtrlSelectDevice?.({ kind: 'olt', id: olt.id });
         });
 
         const created = makeMarker(map, olt.lat, olt.lng, element, 'center', canDragDevice);
@@ -1886,11 +1968,15 @@ export function NetworkMap({
       element.innerHTML = buildOltMarkerContent(olt);
       element.setAttribute('aria-label', `${olt.code} — ${olt.name}`);
       const isMulti = selectedDeviceIds?.has(olt.id) ?? false;
+      const isCopyReady = copySelectedIds?.has(olt.id) ?? false;
       element.classList.toggle('is-multi-selected', isMulti);
+      element.classList.toggle('is-copy-selected', isCopyReady);
       element.classList.toggle('is-selected', olt.id === selectedOltId || isMulti);
-      entry.marker.setZIndexOffset(isMulti ? 25 : olt.id === selectedOltId ? 6 : 0);
+      entry.marker.setZIndexOffset(
+        isMulti ? 25 : isCopyReady ? 24 : olt.id === selectedOltId ? 6 : 0,
+      );
     });
-  }, [olts, selectedOltId, selectedDeviceIds, ready, canDragDevice]);
+  }, [olts, selectedOltId, selectedDeviceIds, copySelectedIds, ready, canDragDevice]);
 
   // Sync ONU markers.
   useEffect(() => {
@@ -1921,6 +2007,10 @@ export function NetworkMap({
         element.addEventListener('click', (event) => {
           event.stopPropagation();
           if (dragged) return;
+          if (event.ctrlKey || event.metaKey) {
+            callbacks.current.onCtrlSelectDevice?.({ kind: 'onu', id: onu.id });
+            return;
+          }
           if (event.shiftKey || modeRef.current === 'select') {
             callbacks.current.onToggleSelectDevice?.({ kind: 'onu', id: onu.id });
             return;
@@ -1946,6 +2036,14 @@ export function NetworkMap({
             return;
           }
           callbacks.current.onSelectOnu?.(onu.id);
+        });
+
+        // macOS reports Ctrl+click as a context menu rather than a click.
+        element.addEventListener('contextmenu', (event) => {
+          if (!event.ctrlKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          callbacks.current.onCtrlSelectDevice?.({ kind: 'onu', id: onu.id });
         });
 
         const created = makeMarker(map, onu.lat, onu.lng, element, 'center', canDragDevice);
@@ -2000,11 +2098,15 @@ export function NetworkMap({
         `ONU ${onu.username}${onu.fibreId ? ` — ${onu.fibreId}` : ''}`,
       );
       const isMulti = selectedDeviceIds?.has(onu.id) ?? false;
+      const isCopyReady = copySelectedIds?.has(onu.id) ?? false;
       element.classList.toggle('is-multi-selected', isMulti);
+      element.classList.toggle('is-copy-selected', isCopyReady);
       element.classList.toggle('is-selected', onu.id === selectedOnuId || isMulti);
-      entry.marker.setZIndexOffset(isMulti ? 25 : onu.id === selectedOnuId ? 6 : 0);
+      entry.marker.setZIndexOffset(
+        isMulti ? 25 : isCopyReady ? 24 : onu.id === selectedOnuId ? 6 : 0,
+      );
     });
-  }, [onus, selectedOnuId, selectedDeviceIds, ready, canDragDevice]);
+  }, [onus, selectedOnuId, selectedDeviceIds, copySelectedIds, ready, canDragDevice]);
 
   // Mid-span fibre labels. Markers are reused so dragging only moves them and
   // updates the live distance instead of rebuilding the overlay every frame.
@@ -2481,7 +2583,7 @@ export function NetworkMap({
               <Loader2 className="size-5 animate-spin text-primary" />
             </span>
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em]">
-              Rendering national network…
+              {cameraScope === 'national' ? 'Rendering national network…' : 'Rendering service area…'}
             </p>
           </div>
         </div>

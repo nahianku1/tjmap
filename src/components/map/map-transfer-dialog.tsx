@@ -125,7 +125,7 @@ export function MapTransferDialog({
         ? file.subAreaId
           ? targetSubArea
             ? `This file was exported from sub-area ${file.subAreaName ?? 'another sub-area'} and can only be imported there. Pick that sub-area's file, or export from ${targetSubArea.name} first.`
-            : `This file belongs to sub-area ${file.subAreaName ?? 'another sub-area'} and can only be imported from that sub-area's card.`
+            : `This file belongs to sub-area ${file.subAreaName ?? 'another sub-area'} and can only be imported to that sub-area's card.`
           : `This file was exported from the whole map and can only be imported into the map, not into ${targetSubArea?.name ?? 'a sub-area'}.`
         : null;
 
@@ -154,9 +154,10 @@ export function MapTransferDialog({
             Import map
           </DialogTitle>
           <DialogDescription>
-            Recreate an exported map or sub-area snapshot here — OLTs, terminal joints, ONUs and
-            every fibre link including its drawn route. Google Earth .kml files are converted on the
-            fly: point placemarks become devices, line placemarks become fibre links.
+            Recreate an exported map or sub-area snapshot here — its sub-areas, OLTs, TJs,
+            ONUs and every link including its drawn route. Google Earth .kml files are
+            converted on the fly: point placemarks become devices, line placemarks become fibre
+            links.
           </DialogDescription>
         </DialogHeader>
 
@@ -235,6 +236,29 @@ export function MapTransferDialog({
                   </div>
                 ))}
               </div>
+              {!kmlCounts && !file.subAreaId && file.subAreas.length > 0 ? (
+                <div className="mt-2 rounded-lg border border-white/60 bg-white/60 px-2 py-1.5 dark:border-white/10 dark:bg-white/[0.04]">
+                  <p className="text-[10px] font-semibold">
+                    {file.subAreas.length} sub-area{file.subAreas.length === 1 ? '' : 's'} in
+                    this file
+                  </p>
+                  <ul className="mt-1 flex flex-wrap gap-1">
+                    {file.subAreas.map((subArea) => (
+                      <li
+                        key={subArea.id}
+                        className="rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[9.5px]"
+                        title={`Sub-area ${subArea.name}`}
+                      >
+                        {subArea.name}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 text-[9.5px] leading-relaxed text-muted-foreground">
+                    Existing sub-areas with the same name are reused; the rest are created and
+                    the imported devices are filed inside them.
+                  </p>
+                </div>
+              ) : null}
               {layerMode ? (
                 <div className="mt-2 rounded-lg border border-emerald-500/25 bg-white/60 px-2 py-1.5 dark:bg-white/[0.04]">
                   <p className="text-[10px] font-semibold">

@@ -352,7 +352,7 @@ export function LocationSearch({
                 <div className="p-4 text-center text-[11.5px] text-muted-foreground">
                   <p className="font-semibold text-foreground/80">No locations found</p>
                   <p className="mt-0.5 text-[10.5px]">
-                    Try a place, joint / OLT / ONU code, link fibre ID, or coordinates
+                    Try a place, TJ / OLT / ONU code, link fibre ID, or coordinates
                     (e.g. &quot;Gulshan&quot;, &quot;TJ-DHK-001&quot;, &quot;22.8347, 89.5612&quot;).
                   </p>
                 </div>
@@ -462,7 +462,7 @@ export function LocationSearch({
                 <div className="mb-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-teal-600 dark:text-teal-400">
                     <Waypoints className="size-3" />
-                    Network Joint Boxes ({tjResults.length})
+                    Network TJ Boxes ({tjResults.length})
                   </div>
                   {tjResults.map((item) => {
                     const isFocused = activeIndex === displayedItems.indexOf(item);

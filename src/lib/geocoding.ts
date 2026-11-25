@@ -310,7 +310,7 @@ function nearestPointOnLink(
 }
 
 function tjCategory(tj: Tj): string {
-  return tj.tjType === 'cut' ? 'Cut Joint' : tj.tjType === 'pon_power' ? 'PON Power' : 'Splitter TJ';
+  return tj.tjType === 'cut' ? 'Cut TJ' : tj.tjType === 'pon_power' ? 'PON Power' : 'Splitter TJ';
 }
 
 /**
@@ -370,7 +370,7 @@ export async function searchLocationSuggestions(
       id: `tj-${tj.id}`,
       type: 'tj',
       title: tj.code,
-      subtitle: tj.name || tj.address || 'Terminal Joint Box',
+      subtitle: tj.name || tj.address || 'TJ Box',
       lat: tj.lat,
       lng: tj.lng,
       tjId: tj.id,
@@ -607,8 +607,8 @@ function searchByCoordinate(
           type: 'tj',
           title: tj.code,
           subtitle: isExact
-            ? `${coordLabel(tj.lat, tj.lng)} · Exact Match · ${tj.address || tj.name || 'Terminal Joint Box'}`
-            : `${coordLabel(tj.lat, tj.lng)} · ${formatDistance(distanceM)} away · ${tj.address || tj.name || 'Terminal Joint Box'}`,
+            ? `${coordLabel(tj.lat, tj.lng)} · Exact Match · ${tj.address || tj.name || 'TJ Box'}`
+            : `${coordLabel(tj.lat, tj.lng)} · ${formatDistance(distanceM)} away · ${tj.address || tj.name || 'TJ Box'}`,
           lat: tj.lat,
           lng: tj.lng,
           tjId: tj.id,
@@ -763,7 +763,7 @@ function searchByCoordinate(
         id: `tj-${tj.id}`,
         type: 'tj',
         title: tj.code,
-        subtitle: `${coordLabel(tj.lat, tj.lng)} · ${matchLat ? 'Matches Lat' : 'Matches Lng'} · ${tj.address || tj.name || 'Terminal Joint Box'}`,
+        subtitle: `${coordLabel(tj.lat, tj.lng)} · ${matchLat ? 'Matches Lat' : 'Matches Lng'} · ${tj.address || tj.name || 'TJ Box'}`,
         lat: tj.lat,
         lng: tj.lng,
         tjId: tj.id,

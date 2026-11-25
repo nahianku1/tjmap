@@ -30,7 +30,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { DeviceKind, FibreLink, LinkCore, Olt, Onu, SubArea, Tj } from '@/lib/types';
-import { cn, formatDistance, totalCores } from '@/lib/utils';
+import { cn, formatDistance, pluralise, totalCores } from '@/lib/utils';
 import { displayCoreLabel } from '@/lib/fibre-cores';
 
 export type DeviceFilter = 'all' | 'tj' | 'olt' | 'onu' | 'link';
@@ -47,6 +47,7 @@ interface InventoryTotals {
   olts: number;
   onus: number;
   links: number;
+  cutCount: number;
 }
 
 const FILTERS: Array<{ id: DeviceFilter; label: string }> = [
@@ -342,6 +343,9 @@ export function Sidebar({
             olts: olts.filter((olt) => olt.subAreaId === subArea.id).length,
             onus: onus.filter((onu) => onu.subAreaId === subArea.id).length,
             links: links.filter((link) => link.subAreaId === subArea.id).length,
+            cutCount:
+              tjs.filter((tj) => tj.subAreaId === subArea.id && tj.isCut).length +
+              links.filter((link) => link.subAreaId === subArea.id && link.status === 'cut').length,
           },
         }))
         .filter(
@@ -367,6 +371,9 @@ export function Sidebar({
       olts: olts.filter((olt) => !olt.subAreaId).length,
       onus: onus.filter((onu) => !onu.subAreaId).length,
       links: links.filter((link) => !link.subAreaId).length,
+      cutCount:
+        tjs.filter((tj) => !tj.subAreaId && tj.isCut).length +
+        links.filter((link) => !link.subAreaId && link.status === 'cut').length,
     }),
     [tjs, olts, onus, links],
   );
@@ -405,7 +412,7 @@ export function Sidebar({
       <section className="space-y-1">
         <SectionHeader
           icon={Waypoints}
-          label="Terminal joints"
+          label="TJs"
           shown={list.length}
           total={total}
         />
@@ -446,7 +453,7 @@ export function Sidebar({
                   </div>
                 </div>
                 <p className="truncate text-[11px] text-foreground/80">
-                  <Highlight text={tj.name ?? 'Unnamed joint'} query={query} />
+                  <Highlight text={tj.name ?? 'Unnamed TJ'} query={query} />
                 </p>
                 <div className="mt-1 flex items-center gap-2 text-[9.5px] text-muted-foreground">
                   <div className="flex -space-x-1">
@@ -529,7 +536,7 @@ export function Sidebar({
                   ) : null}
                   <span className="ml-auto inline-flex items-center gap-1">
                     <Cable className="size-3" />
-                    {olt.tjCount} joints
+                    {olt.tjCount} TJs
                   </span>
                 </div>
               </div>
@@ -717,7 +724,9 @@ export function Sidebar({
             <Waypoints className="size-3.5" />
           </span>
           <div>
-            <p className="font-display text-[13px] font-semibold leading-tight">Network inventory</p>
+            <p className="max-w-[190px] truncate font-display text-[13px] font-semibold leading-tight">
+              {areaName ? `${areaName} inventory` : 'Network inventory'}
+            </p>
             <p className="text-[10px] text-muted-foreground">
               {tjs.length} TJ · {olts.length} OLT · {onus.length} ONU · {links.length} links
             </p>
@@ -745,7 +754,7 @@ export function Sidebar({
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Search name, code, fibre ID, MAC…"
             className="h-9 rounded-lg pl-9 pr-9 text-[12px]"
-            aria-label="Search joints, OLTs, ONUs and links"
+            aria-label="Search TJs, OLTs, ONUs and links"
           />
           {search ? (
             <button
@@ -829,13 +838,16 @@ export function Sidebar({
               const id = group.subArea.id;
               const expanded = expandedSubAreas.includes(id);
               const hidden = hiddenSet.has(id);
-              const deviceCount = group.tjs.length + group.olts.length + group.onus.length;
+              const deviceCount =
+                group.totals.tjs + group.totals.olts + group.totals.onus;
+              const cutTotal = group.totals.cutCount;
               return (
                 <GroupCard
                   key={id}
                   title={group.subArea.name}
                   icon={Layers}
-                  meta={`${deviceCount}d · ${group.links.length}l`}
+                  meta={`${deviceCount} ${pluralise(deviceCount, 'device')}${cutTotal > 0 ? ` · ${cutTotal} ${pluralise(cutTotal, 'cut')}` : ''}`}
+                  counts={group.totals}
                   expanded={expanded}
                   onToggle={() => toggleSubAreaExpanded(id)}
                   hidden={hidden}
@@ -866,9 +878,15 @@ export function Sidebar({
               <GroupCard
                 title="Unassigned"
                 icon={Layers}
-                meta={`${
-                  unassigned.tjs.length + unassigned.olts.length + unassigned.onus.length
-                }d · ${unassigned.links.length}l`}
+                meta={`${unassignedTotals.tjs + unassignedTotals.olts + unassignedTotals.onus} ${pluralise(
+                  unassignedTotals.tjs + unassignedTotals.olts + unassignedTotals.onus,
+                  'device',
+                )}${
+                  unassignedTotals.cutCount > 0
+                    ? ` · ${unassignedTotals.cutCount} ${pluralise(unassignedTotals.cutCount, 'cut')}`
+                    : ''
+                }`}
+                counts={unassignedTotals}
                 expanded={expandedSubAreas.includes(unassignedKey)}
                 onToggle={() => toggleSubAreaExpanded(unassignedKey)}
                 hint="Not filed under any sub-area"
@@ -1105,6 +1123,7 @@ function GroupCard({
   title,
   icon: Icon,
   meta,
+  counts,
   expanded,
   onToggle,
   hidden = false,
@@ -1116,6 +1135,7 @@ function GroupCard({
   title: string;
   icon: LucideIcon;
   meta: string;
+  counts?: InventoryTotals;
   expanded: boolean;
   onToggle: () => void;
   hidden?: boolean;
@@ -1178,6 +1198,20 @@ function GroupCard({
         {actions}
       </div>
 
+      {counts ? (
+        <div
+          className={cn(
+            'grid grid-cols-4 border-t border-white/50 dark:border-white/[0.06]',
+            hidden && 'opacity-55',
+          )}
+        >
+          <GroupMetric label="TJ" value={counts.tjs} tone="text-violet-500" />
+          <GroupMetric label="OLT" value={counts.olts} tone="text-sky-500" />
+          <GroupMetric label="ONU" value={counts.onus} tone="text-amber-500" />
+          <GroupMetric label="Links" value={counts.links} tone="text-teal-500" />
+        </div>
+      ) : null}
+
       {expanded ? (
         <div
           className={cn(
@@ -1188,6 +1222,17 @@ function GroupCard({
           {children}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function GroupMetric({ label, value, tone }: { label: string; value: number; tone: string }) {
+  return (
+    <div className="border-r border-white/40 px-2 py-1.5 text-center last:border-r-0 dark:border-white/[0.05]">
+      <p className={cn('font-display text-[12px] font-semibold leading-none', tone)}>{value}</p>
+      <p className="mt-1 text-[7.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+        {label}
+      </p>
     </div>
   );
 }

@@ -1,9 +1,17 @@
 import { api } from './api';
 import { tiaCoreColor, tiaCoreLabel } from './fibre-cores';
-import type { DeviceKind, FibreLink, Network, Olt, Onu, Tj } from './types';
+import type { DeviceKind, FibreLink, Network, Olt, Onu, SubArea, Tj } from './types';
 
 export const MAP_TRANSFER_FORMAT = 'isp-tj-map';
-export const MAP_TRANSFER_VERSION = 1;
+export const MAP_TRANSFER_VERSION = 2;
+
+/** A sub-area carried by a snapshot so its device grouping survives a transfer. */
+export interface MapTransferSubArea {
+  id: string;
+  name: string;
+  code?: string | null;
+  description?: string | null;
+}
 
 /** A portable snapshot of everything drawn on one map. */
 export interface MapTransferFile {
@@ -15,6 +23,8 @@ export interface MapTransferFile {
   /** Set when the snapshot covers one sub-area instead of the whole map. */
   subAreaId: string | null;
   subAreaName: string | null;
+  /** Sub-areas of the exported map; devices refer to them by their id. */
+  subAreas: MapTransferSubArea[];
   olts: Olt[];
   tjs: Tj[];
   onus: Onu[];
@@ -49,6 +59,7 @@ export interface MapImportOptions {
 export function createMapTransfer(
   network: Pick<Network, 'olts' | 'tjs' | 'links'> & { onus?: Onu[] },
   area?: { id: string; name: string } | null,
+  subAreas: MapTransferSubArea[] = [],
 ): MapTransferFile {
   return {
     format: MAP_TRANSFER_FORMAT,
@@ -58,6 +69,12 @@ export function createMapTransfer(
     areaName: area?.name ?? null,
     subAreaId: null,
     subAreaName: null,
+    subAreas: subAreas.map((subArea) => ({
+      id: subArea.id,
+      name: subArea.name,
+      code: subArea.code ?? null,
+      description: subArea.description ?? null,
+    })),
     olts: network.olts,
     tjs: network.tjs,
     onus: network.onus ?? [],
@@ -79,6 +96,7 @@ export function createSubAreaTransfer(
     areaName: area?.name ?? null,
     subAreaId: subArea.id,
     subAreaName: subArea.name,
+    subAreas: [{ id: subArea.id, name: subArea.name }],
     olts: network.olts.filter((olt) => olt.subAreaId === subArea.id),
     tjs: network.tjs.filter((tj) => tj.subAreaId === subArea.id),
     onus: (network.onus ?? []).filter((onu) => onu.subAreaId === subArea.id),
@@ -170,10 +188,10 @@ export function parseMapTransferFile(text: string): MapTransferFile {
 
   const tjs = assertEntries(file.tjs, 'TJ', (entry) => {
     if (!hasString(entry, 'id') || !hasString(entry, 'code')) {
-      throw new Error('A terminal joint in this file is missing its id or code.');
+      throw new Error('A TJ in this file is missing its id or code.');
     }
     if (!hasNumber(entry, 'lat') || !hasNumber(entry, 'lng')) {
-      throw new Error(`Terminal joint ${String(entry.code)} has no map position.`);
+      throw new Error(`TJ ${String(entry.code)} has no map position.`);
     }
   }) as unknown as Tj[];
 
@@ -189,6 +207,21 @@ export function parseMapTransferFile(text: string): MapTransferFile {
     }
   }) as unknown as FibreLink[];
 
+  // Older exports have no sub-area list; their devices simply stay unassigned.
+  const subAreas =
+    file.subAreas === undefined || file.subAreas === null
+      ? []
+      : assertEntries(file.subAreas, 'sub-area', (entry) => {
+          if (!hasString(entry, 'id') || !hasString(entry, 'name')) {
+            throw new Error('A sub-area in this file is missing its id or name.');
+          }
+        }).map((entry) => ({
+          id: entry.id as string,
+          name: entry.name as string,
+          code: typeof entry.code === 'string' ? entry.code : null,
+          description: typeof entry.description === 'string' ? entry.description : null,
+        }));
+
   return {
     format: MAP_TRANSFER_FORMAT,
     version: typeof file.version === 'number' ? file.version : MAP_TRANSFER_VERSION,
@@ -197,6 +230,7 @@ export function parseMapTransferFile(text: string): MapTransferFile {
     areaName: typeof file.areaName === 'string' ? file.areaName : null,
     subAreaId: typeof file.subAreaId === 'string' ? file.subAreaId : null,
     subAreaName: typeof file.subAreaName === 'string' ? file.subAreaName : null,
+    subAreas,
     olts,
     tjs,
     onus,
@@ -338,6 +372,61 @@ export async function importMapTransfer(
 
   const idMap = options.sharedIdMap ?? new Map<string, string>();
 
+  // Sub-area groupings travel in the file: each one is reused by name inside
+  // the target area or recreated there before its devices are filed under it.
+  const canCreateSubAreas = Boolean(targetAreaId) && !targetSubAreaId;
+  const subAreaIdMap = new Map<string, string>();
+  const subAreaIdByName = new Map<string, string>();
+  let areaSubAreas: SubArea[] | null = null;
+
+  async function ensureSubArea(
+    name: string,
+    code?: string | null,
+    description?: string | null,
+  ): Promise<string | null> {
+    if (!canCreateSubAreas || !targetAreaId) return null;
+    const clean = name.trim().slice(0, 60);
+    if (clean.length < 2) return null;
+    const key = clean.toLowerCase();
+    const known = subAreaIdByName.get(key);
+    if (known) return known;
+    areaSubAreas ??= await api.subAreas(targetAreaId);
+    const existing = areaSubAreas.find(
+      (subArea) => subArea.name.trim().toLowerCase() === key,
+    );
+    if (existing) {
+      subAreaIdByName.set(key, existing.id);
+      return existing.id;
+    }
+    onProgress?.(`Creating sub-area ${clean}…`);
+    const created = await api.createSubArea(targetAreaId, {
+      name: clean,
+      code: code?.trim() || undefined,
+      description: description?.trim() || undefined,
+    });
+    areaSubAreas.push(created);
+    subAreaIdByName.set(key, created.id);
+    return created.id;
+  }
+
+  /** Sub-area a recreated device or link keeps from the file. */
+  async function resolveSubArea(
+    id?: string | null,
+    name?: string | null,
+  ): Promise<string | null> {
+    if (targetSubAreaId) return targetSubAreaId;
+    if (!canCreateSubAreas) return null;
+    const mapped = id ? subAreaIdMap.get(id) : undefined;
+    if (mapped) return mapped;
+    if (!name?.trim()) return null;
+    return ensureSubArea(name);
+  }
+
+  for (const subArea of file.subAreas) {
+    const created = await ensureSubArea(subArea.name, subArea.code, subArea.description);
+    if (created) subAreaIdMap.set(subArea.id, created);
+  }
+
   for (const olt of file.olts) {
     const code = uniqueValue(olt.code, usedDeviceCodes, 'code', 40);
     const name = uniqueValue(olt.name, usedOltNames, 'name', 80);
@@ -360,7 +449,7 @@ export async function importMapTransfer(
         vlanId: port.vlanId ?? null,
       })),
       areaId: targetAreaId,
-      subAreaId: targetSubAreaId,
+      subAreaId: await resolveSubArea(olt.subAreaId, olt.subAreaName),
       lat: olt.lat ?? undefined,
       lng: olt.lng ?? undefined,
       notes: olt.notes ?? undefined,
@@ -371,7 +460,7 @@ export async function importMapTransfer(
   for (const tj of file.tjs) {
     const code = uniqueValue(tj.code, usedDeviceCodes, 'code', 40);
     if (code !== tj.code.trim()) renamed += 1;
-    onProgress?.(`Creating joint ${code}…`);
+    onProgress?.(`Creating TJ ${code}…`);
     const created = await api.createTj({
       code,
       name: tj.name ?? undefined,
@@ -401,7 +490,7 @@ export async function importMapTransfer(
       cutData: tj.cutData ?? null,
       ponData: tj.ponData ?? null,
       areaId: targetAreaId,
-      subAreaId: targetSubAreaId,
+      subAreaId: await resolveSubArea(tj.subAreaId, tj.subAreaName),
       oltId: tj.oltId ? idMap.get(`olt:${tj.oltId}`) ?? null : null,
     });
     idMap.set(`tj:${tj.id}`, created.id);
@@ -418,7 +507,7 @@ export async function importMapTransfer(
       ponType: onu.ponType,
       onuClass: onu.onuClass,
       areaId: targetAreaId,
-      subAreaId: targetSubAreaId,
+      subAreaId: await resolveSubArea(onu.subAreaId, onu.subAreaName),
       lat: onu.lat ?? undefined,
       lng: onu.lng ?? undefined,
       notes: onu.notes ?? undefined,
@@ -470,7 +559,7 @@ export async function importMapTransfer(
       toCoreLabel: link.toCoreLabel ?? null,
       coreCount: link.coreCount ?? link.cores?.length ?? 0,
       status: link.status ?? 'active',
-      subAreaId: targetSubAreaId,
+      subAreaId: await resolveSubArea(link.subAreaId, link.subAreaName),
       notes: link.notes ?? undefined,
       attenuationDbPerKm: link.attenuationDbPerKm ?? 0.5,
       spliceCount: link.spliceCount ?? 2,

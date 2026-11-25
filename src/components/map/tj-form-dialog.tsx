@@ -130,20 +130,6 @@ function generateUserFibreCores(count: number): UserFibreCore[] {
 }
 
 /**
- * Extra splitters keep the plain TIA colour sequence whatever the joint already
- * holds. Older builds stored the joint-wide round suffix (`Blue 2`); those rows
- * collapse back to the leg's colour in its own splitter.
- */
-function plainSplitterLabel(label: string | null | undefined, index: number): string {
-  const raw = splitterLegBase(label);
-  return /^(?:Blue|Orange|Green|Brown|Slate|White|Red|Black|Yellow|Violet|Rose|Aqua)\s+\d+$/i.test(
-    raw,
-  )
-    ? tiaCoreName(index + 1)
-    : raw;
-}
-
-/**
  * One extra splitter leg's stored label, re-addressed under its own splitter's
  * prefix. Newer rows already store `S2:Blue` and keep it (round suffixes like
  * `S2:Blue 2` are meaningful); legacy rows holding a plain colour or the old
@@ -168,26 +154,64 @@ function coreOwnedByLink(core: Core): boolean {
   return Boolean(core.connectedLinkId);
 }
 
-/**
- * A splitter joint has one input strand per splitter, never a pool of input
- * cores: this rebuilds the input list from the splitters' feed cores.
- */
+/** Keep spare input cores while ensuring every splitter feed exists. */
 function inputCoresForFeeds(cores: Core[], feeds: string[]): Core[] {
-  const unique = feeds.filter((label, index) => feeds.indexOf(label) === index);
-  return unique.map((label, index) => {
-    const found = cores.find((core) => core.label === label);
-    // The splitter's input strand stays free so the incoming cable can be
-    // patched to it; only a cable owns it, and only then is it in use.
-    const status = found && coreOwnedByLink(found) ? ('in_use' as const) : ('free' as const);
-    const feedLabel = label || `S${index + 1}`;
-    return found
-      ? { ...found, count: 1, status }
-      : {
-          label: feedLabel,
-          color: tiaCoreColor(index + 1),
-          count: 1,
-          status,
-        };
+  const normalisedFeeds = feeds.map((label, index) => label.trim() || `S${index + 1}`);
+  const unique = normalisedFeeds.filter((label, index) => normalisedFeeds.indexOf(label) === index);
+  const feedLabels = new Set(unique);
+  const seen = new Set<string>();
+  const result: Core[] = [];
+
+  for (const core of cores) {
+    if (seen.has(core.label)) continue;
+    seen.add(core.label);
+    result.push(
+      feedLabels.has(core.label)
+        ? {
+            ...core,
+            count: 1,
+            status: coreOwnedByLink(core) ? ('in_use' as const) : ('free' as const),
+          }
+        : { ...core, count: 1 },
+    );
+  }
+
+  unique.forEach((label, index) => {
+    if (seen.has(label)) return;
+    seen.add(label);
+    result.push({
+      label,
+      color: tiaCoreColor(index + 1),
+      count: 1,
+      status: 'free',
+    });
+  });
+
+  return result;
+}
+
+/**
+ * A splitter joint carries only its feed strands: S1 for the first splitter,
+ * S2, S3 … for the extras. Cores of the incoming cable that feed no splitter
+ * stay on the cable and are not kept on the joint.
+ */
+function splitterFeedCores(feeds: string[], previous: Core[] = []): Core[] {
+  const labels = feeds
+    .map((label, index) => label.trim() || `S${index + 1}`)
+    .filter((label, index, all) => all.indexOf(label) === index);
+  return labels.map((label) => {
+    const existing = previous.find((core) => core.label === label);
+    // Feed strands are addressed by splitter order and have no colour of their
+    // own, so they never show a colour swatch next to their name.
+    if (!existing) {
+      return { label, color: '', count: 1, status: 'free' as const };
+    }
+    return {
+      ...existing,
+      color: '',
+      count: 1,
+      status: coreOwnedByLink(existing) ? ('in_use' as const) : ('free' as const),
+    };
   });
 }
 
@@ -593,9 +617,9 @@ export function TjFormDialog({
           : EMPTY_FORM.cores;
       const primaryRatio = (initial.splitter?.ratio as SplitRatio) ?? '1:8';
 
-      // Every splitter gets exactly one input strand. Feeds are addressed as
-      // S1, S2 … because splitter legs already use the plain TIA colour names.
-      const usedLabels = new Set(baseCores.map((core) => core.label.trim()).filter(Boolean));
+      // A splitter joint keeps one strand per splitter, addressed S1, S2, S3 …
+      // in splitter order. Older builds stored colour names (Blue) or the
+      // cable's spare cores here; they collapse to the splitter feeds on open.
 
       const storedOutputs = (
         initial.outputCores && initial.outputCores.length > 0
@@ -608,33 +632,9 @@ export function TjFormDialog({
           : splitterEnabled
             ? generateSplitterOutputs(primaryRatio, null)
             : [];
-      // Older builds could store the feed under a leg's colour (Blue/Blue);
-      // collecting the leg labels lets those feeds be re-addressed to S1/S2.
-      const legLabels = new Set(
-        [
-          ...outputCores.map((core) => core.label.trim()),
-          ...(initial.splitters ?? [])
-            .slice(1)
-            .flatMap((extra) =>
-              (extra.outputs ?? []).map((core, outIndex) => plainSplitterLabel(core.label, outIndex)),
-            ),
-        ].filter(Boolean),
-      );
-
       const feeds: string[] = [];
-      const storedPrimaryFeed = splitterEnabled
-        ? (initial.splitter?.inputCoreLabel ?? '').trim()
-        : '';
-      const primaryFeed = splitterEnabled
-        ? storedPrimaryFeed && !legLabels.has(storedPrimaryFeed)
-          ? storedPrimaryFeed
-          : nextFeedLabel([...usedLabels, ...legLabels])
-        : null;
-      if (primaryFeed) {
-        feeds.push(primaryFeed);
-        usedLabels.add(primaryFeed);
-      }
-      outputCores.forEach((core) => usedLabels.add(core.label.trim()));
+      const primaryFeed = splitterEnabled ? 'S1' : null;
+      if (primaryFeed) feeds.push(primaryFeed);
 
       const extraSplitters = (initial.splitters ?? []).slice(1).map((extra, index) => {
         const ordinal = index + 2;
@@ -654,14 +654,9 @@ export function TjFormDialog({
         });
         // A splitter always exposes its branches: regenerate missing legs.
         const outputs = stored.length > 0 ? stored : makeExtraOutputs(ratio, null, ordinal);
-        const wanted = (extra.inputCoreLabel ?? '').trim();
-        const inputCoreLabel =
-          wanted && !feeds.includes(wanted) && !legLabels.has(wanted)
-            ? wanted
-            : nextFeedLabel([...usedLabels, ...legLabels, ...feeds]);
+        // Extra splitters are numbered in order: S2, S3 …
+        const inputCoreLabel = `S${ordinal}`;
         feeds.push(inputCoreLabel);
-        usedLabels.add(inputCoreLabel);
-        outputs.forEach((core) => usedLabels.add(core.label.trim()));
         return {
           id: `splitter-${index + 2}`,
           inputCoreLabel,
@@ -678,7 +673,7 @@ export function TjFormDialog({
         lat: initial.lat.toFixed(6),
         lng: initial.lng.toFixed(6),
         notes: initial.notes ?? '',
-        cores: splitterEnabled ? inputCoresForFeeds(baseCores, feeds) : baseCores,
+        cores: splitterEnabled ? splitterFeedCores(feeds, baseCores) : baseCores,
         outputCores,
         userFibres: initial.userFibres ?? [],
         splitterEnabled,
@@ -823,28 +818,16 @@ export function TjFormDialog({
   // - Disabling: drops that feed core from the input list again.
   function handleToggleSplitter(enabled: boolean) {
     if (enabled) {
-      const taken = new Set(form.extraSplitters.map((item) => item.inputCoreLabel));
+      const taken = form.extraSplitters.map((item) => item.inputCoreLabel);
       const legs =
         form.outputCores.length > 0
           ? form.outputCores
           : generateSplitterOutputs(form.ratio, null);
-      // Every splitter owns one feed strand, addressed as S1, S2 … so it never
-      // shares a label with the colour-named legs. A plain joint's existing input
-      // core is kept as the feed when it does not clash, so its cable stays patched.
-      const legLabels = new Set(legs.map((core) => core.label));
-      const feedLabel =
-        [...form.cores.map((core) => core.label), form.inputCoreLabel].find(
-          (label) => label && !taken.has(label) && !legLabels.has(label),
-        ) ??
-        nextFeedLabel([
-          ...form.cores.map((core) => core.label),
-          ...legs.map((core) => core.label),
-          ...taken,
-        ]);
-
-      // A splitter joint keeps exactly one input strand per splitter; the feed
-      // core stays free until the incoming cable is patched to it.
-      const updatedCores = inputCoresForFeeds(form.cores, [feedLabel, ...taken]);
+      // The primary splitter is S1 and every extra is S2, S3 …; a splitter joint
+      // holds only those feed strands, so the cable's spare cores are dropped and
+      // the feed is never left under a colour name like Blue.
+      const feedLabel = 'S1';
+      const updatedCores = splitterFeedCores([feedLabel, ...taken], form.cores);
 
       // Derive initial output power from the power arriving on that core's link
       const feedPower = upstreamPowerDbm(feedLabel);
@@ -863,16 +846,21 @@ export function TjFormDialog({
 
       toast.success(`Splitter enabled: input core ${feedLabel} is ready for its link.`);
     } else {
-      // Keep only the extra splitters' feed strands; the removed splitter's feed
-      // stays as a free input core.
+      // The removed splitter takes its feed with it; the other splitters keep
+      // theirs. With no splitter left the joint is a plain joint again.
       const activeLabel = form.inputCoreLabel;
       const extraFeeds = form.extraSplitters.map((item) => item.inputCoreLabel);
       const updatedCores =
         extraFeeds.length > 0
-          ? inputCoresForFeeds(form.cores, extraFeeds)
-          : form.cores.map((core) =>
-              core.label === activeLabel ? { ...core, status: 'free' as const } : core,
-            );
+          ? splitterFeedCores(extraFeeds, form.cores)
+          : [
+              {
+                label: tiaCoreLabel(1),
+                color: tiaCoreColor(1),
+                count: 1,
+                status: 'free' as const,
+              },
+            ];
 
       setSplitterError(null);
       patch({
@@ -1330,12 +1318,15 @@ export function TjFormDialog({
       const power = feed !== null ? calculateOutputPower(feed, ratio, 0.2) : null;
       return {
         ...current,
-        // Adding a splitter adds its single input strand to the joint.
-        cores: inputCoresForFeeds(current.cores, [
-          ...(current.splitterEnabled ? [current.inputCoreLabel] : []),
-          ...current.extraSplitters.map((item) => item.inputCoreLabel),
-          feedLabel,
-        ]),
+        // Adding a splitter adds its single feed strand to the joint.
+        cores: splitterFeedCores(
+          [
+            ...(current.splitterEnabled ? [current.inputCoreLabel] : []),
+            ...current.extraSplitters.map((item) => item.inputCoreLabel),
+            feedLabel,
+          ],
+          current.cores,
+        ),
         extraSplitters: [
           ...current.extraSplitters,
           {
@@ -1370,7 +1361,7 @@ export function TjFormDialog({
       return {
         ...current,
         cores: current.splitterEnabled
-          ? inputCoresForFeeds(current.cores, feeds)
+          ? splitterFeedCores(feeds, current.cores)
           : current.cores.filter((core) => core.label !== feedLabel),
         extraSplitters: remaining,
       };
@@ -1563,14 +1554,14 @@ export function TjFormDialog({
     const lat = Number(form.lat);
     const lng = Number(form.lng);
 
-    if (!form.code.trim()) return setError('Give this terminal joint a code, e.g. TJ-DHK-009.');
+    if (!form.code.trim()) return setError('Give this TJ a code, e.g. TJ-DHK-009.');
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return setError('Latitude and longitude are required.');
     }
     if (lat < 20.3 || lat > 27.1 || lng < 87.6 || lng > 93.2) {
       return setError('This point sits outside Bangladesh. Pick a coordinate inside the country.');
     }
-    if (form.cores.length === 0) return setError('Add at least one input core to this joint.');
+    if (form.cores.length === 0) return setError('Add at least one input core to this TJ.');
 
     if (form.splitterEnabled) {
       if (splitterError) {
@@ -1634,10 +1625,9 @@ export function TjFormDialog({
       notes: form.notes.trim() || undefined,
       fibreId: form.fibreId.trim() || undefined,
       inputPowerDbm: inputPowerNum !== null && Number.isFinite(inputPowerNum) ? inputPowerNum : null,
-      // A splitter joint carries one input strand per splitter and nothing else;
-      // a plain joint keeps its own core list.
+      // A splitter joint stores only its feed cores: S1, S2, S3 …
       cores: (form.splitterEnabled
-        ? inputCoresForFeeds(form.cores, splitterFeeds)
+        ? splitterFeedCores(splitterFeeds, form.cores)
         : form.cores
       ).map((core) => ({
         ...core,
@@ -1754,15 +1744,15 @@ export function TjFormDialog({
       toast.success(initial ? `${saved.code} updated` : `${saved.code} added to the map`, {
         description:
           form.tjType === 'cut'
-            ? 'Fibre cut repair joint logged.'
+            ? 'Fibre cut repair TJ logged.'
             : form.tjType === 'pon_power'
               ? 'PON power telemetry & optical budget saved.'
-              : 'Joint details, cores and splitter saved.',
+              : 'TJ details, cores and splitter saved.',
       });
       onSaved(saved, initial ? 'update' : 'create');
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save this terminal joint.');
+      setError(err instanceof ApiError ? err.message : 'Could not save this TJ.');
     } finally {
       setSaving(false);
     }
@@ -1776,15 +1766,15 @@ export function TjFormDialog({
             {form.tjType === 'cut'
               ? initial
                 ? `Edit cut ${initial.code}`
-                : 'New fibre cut joint'
+                : 'New fibre cut TJ'
               : initial
                 ? `Edit ${initial.code}`
-                : 'New terminal joint'}
+                : 'New TJ'}
           </DialogTitle>
           <DialogDescription>
             {form.tjType === 'cut'
-              ? 'A fibre cut joint records the incident, the damaged cores and the splicing progress — no splitter, OLT or core groups.'
-              : 'A splitter joint carries the fibre cores, splitters and power budget for its site.'}
+              ? 'A fibre cut TJ records the incident, the damaged cores and the splicing progress — no splitter, OLT or core groups.'
+              : 'A splitter TJ carries the fibre cores, splitters and power budget for its site.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -1820,7 +1810,7 @@ export function TjFormDialog({
           {/* BASIC JOINT INFO */}
           <section className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="tj-code">Joint code</Label>
+              <Label htmlFor="tj-code">TJ code</Label>
               <Input
                 id="tj-code"
                 required
@@ -1891,8 +1881,8 @@ export function TjFormDialog({
               />
               <p className="text-[9.5px] text-muted-foreground">
                 {inputFibreId
-                  ? 'Assigned automatically from the cable linked into this joint.'
-                  : 'Set manually, or connect a link to this joint.'}
+                  ? 'Assigned automatically from the cable linked into this TJ.'
+                  : 'Set manually, or connect a link to this TJ.'}
               </p>
             </div>
             <div className="space-y-1.5 sm:col-span-3">
@@ -1976,11 +1966,10 @@ export function TjFormDialog({
               </span>
             </div>
             <p className="text-[10px] text-muted-foreground leading-relaxed">
-              Every splitter in this joint owns exactly one input core — its feed strand — so this
-              list has one row per splitter. The input core stays available so the incoming cable
-              can be connected to it. Every branch leaving a splitter is an output core below.
-              Cable tubes are defined in the link editor, not here. Input power is read
-              automatically from the upstream device on the feed core.
+              A splitter TJ carries only one input strand per splitter: S1 for the first
+              splitter, S2, S3 and so on for the extras. Every branch leaving a splitter is an
+              output core, and input power is read automatically from the upstream device on the
+              feed core.
             </p>
 
             <CoreEditor
@@ -2636,7 +2625,7 @@ export function TjFormDialog({
                   <Split className="size-3.5" />
                 </span>
                 <div>
-                  <p className="text-[12px] font-semibold">More splitters in this joint</p>
+                  <p className="text-[12px] font-semibold">More splitters in this TJ</p>
                   <p className="text-[10px] text-muted-foreground">
                     Splitter 1 is configured above. Every splitter added here works exactly the
                     same: one feed core, one split ratio and its own output legs.
@@ -2667,7 +2656,7 @@ export function TjFormDialog({
                   >
                     &quot;Add more splitter&quot;
                   </button>{' '}
-                  to fit another splitter in this joint.
+                  to fit another splitter in this TJ.
                 </p>
               </div>
             ) : null}
@@ -3237,11 +3226,11 @@ export function TjFormDialog({
 
               <div className="space-y-1">
                 <Label htmlFor="restoration-notes" className="text-[10.5px]">
-                  Restoration / Joint Box Closure Notes
+                  Restoration / TJ Box Closure Notes
                 </Label>
                 <Input
                   id="restoration-notes"
-                  placeholder="Tray #2 re-spliced with heat shrink tubes; joint sealed with silica gel."
+                  placeholder="Tray #2 re-spliced with heat shrink tubes; TJ sealed with silica gel."
                   value={form.restorationNotes}
                   onChange={(e) => patch({ restorationNotes: e.target.value })}
                   className="h-9 text-[11.5px]"
@@ -3417,7 +3406,7 @@ export function TjFormDialog({
             </Button>
             <Button type="submit" disabled={saving}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-              {initial ? 'Save changes' : 'Add terminal joint'}
+              {initial ? 'Save changes' : 'Add TJ'}
             </Button>
           </DialogFooter>
         </form>
@@ -3434,7 +3423,7 @@ export function TjFormDialog({
             <DialogTitle>Change output core</DialogTitle>
             <DialogDescription>
               {coreChange
-                ? `${splitterLabelForScope(coreChange.scope)} · move its cable links and user drop cables onto any free leg in this joint.`
+                ? `${splitterLabelForScope(coreChange.scope)} · move its cable links and user drop cables onto any free leg in this TJ.`
                 : ''}
             </DialogDescription>
           </DialogHeader>
@@ -3458,7 +3447,7 @@ export function TjFormDialog({
 
               {coreMoveTargets(coreChange.fromLabel).length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-3 py-3 text-center text-[11px] text-muted-foreground">
-                  This joint has no free output core to move onto.
+                  This TJ has no free output core to move onto.
                 </p>
               ) : (
                 <div className="space-y-2">

@@ -557,7 +557,7 @@ export function diagnoseOnuChain(
   if (downSpans.length > 0) {
     return {
       status: 'cut',
-      title: `${downSpans.length} span${downSpans.length > 1 ? 's' : ''} down`,
+      title: `${downSpans.length} link${downSpans.length > 1 ? 's' : ''} down`,
       detail: `${downSpans.map((span) => span.fibreId).join(', ')} ${
         downSpans.length > 1 ? 'are' : 'is'
       } not carrying light. Any power figures below describe the intact path.`,
@@ -584,7 +584,7 @@ export function diagnoseOnuChain(
   return {
     status: 'ok',
     title: 'Chain intact',
-    detail: `${spans.length} span${spans.length === 1 ? '' : 's'} · ${
+    detail: `${spans.length} link${spans.length === 1 ? '' : 's'} · ${
       splitters.length
     } splitter${splitters.length === 1 ? '' : 's'} · no faults detected`,
     route: routeNodes,

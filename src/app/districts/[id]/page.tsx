@@ -18,7 +18,9 @@ import {
   RefreshCw,
   Scissors,
   Search,
+  Server,
   Trash2,
+  User,
   Waypoints,
   X,
 } from 'lucide-react';
@@ -31,6 +33,7 @@ import { BrandMark } from '@/components/brand';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { MetricCard } from '@/components/ui/card';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,7 +44,7 @@ import {
 import { api, ApiError, fetcher } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import type { Area, District } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, pluralise } from '@/lib/utils';
 
 export default function DistrictPage() {
   const params = useParams<{ id: string }>();
@@ -84,7 +87,7 @@ export default function DistrictPage() {
     try {
       await api.deleteArea(areaToDelete.id);
       toast.success(`${areaToDelete.name} deleted`, {
-        description: 'Joints in this area stay on the network but become unassigned.',
+        description: 'TJs in this area stay on the network but become unassigned.',
       });
       setAreaToDelete(null);
       await mutate();
@@ -156,65 +159,113 @@ export default function DistrictPage() {
           {isLoading && !data ? (
             <Skeleton className="h-[176px] w-full rounded-3xl" />
           ) : data ? (
-            <section className="anim-rise relative overflow-hidden rounded-3xl border border-white/60 bg-gradient-to-br from-white/55 via-white/30 to-transparent p-5 sm:p-6 dark:border-white/[0.07] dark:from-white/[0.06] dark:via-white/[0.02]">
-              <div className="pointer-events-none absolute -right-20 -top-24 size-60 rounded-full bg-violet-500/12 blur-3xl" />
-              <div className="relative flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-lg border border-white/60 bg-white/70 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-primary dark:border-white/10 dark:bg-white/[0.06]">
-                      {data.code}
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded-full border border-white/60 bg-white/50 px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground dark:border-white/10 dark:bg-white/[0.04]">
-                      <MapPin className="size-2.5 text-primary" />
-                      Bangladesh
-                    </span>
+            <section className="anim-rise relative overflow-hidden rounded-3xl border border-white/60 bg-gradient-to-br from-white/65 via-white/35 to-transparent p-5 sm:p-6 dark:border-white/[0.07] dark:from-white/[0.07] dark:via-white/[0.025]">
+              <div className="pointer-events-none absolute -right-20 -top-24 size-64 rounded-full bg-teal-400/15 blur-3xl" />
+              <div className="pointer-events-none absolute -bottom-28 left-1/3 size-56 rounded-full bg-violet-500/12 blur-3xl" />
+
+              <div className="relative flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+                <div className="flex min-w-0 items-start gap-3.5">
+                  <span className="grid size-12 shrink-0 place-items-center rounded-2xl border border-white/70 bg-gradient-to-br from-teal-400/25 to-cyan-500/10 text-primary shadow-[0_16px_35px_-22px_rgba(20,184,166,0.8)] dark:border-white/10 dark:from-teal-400/20">
+                    <Layers className="size-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-lg border border-white/60 bg-white/70 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-primary dark:border-white/10 dark:bg-white/[0.06]">
+                        {data.code}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                        <span className="size-1.5 rounded-full bg-emerald-500" />
+                        Network directory
+                      </span>
+                    </div>
+                    <h1 className="text-gradient mt-2 font-display text-[28px] font-semibold leading-tight tracking-tight sm:text-[34px]">
+                      {data.name}
+                    </h1>
+                    <p className="mt-2 max-w-2xl text-[12.5px] leading-relaxed text-muted-foreground">
+                      {data.description ??
+                        `${data.areaCount} ${pluralise(data.areaCount, 'service area')} with ${data.oltCount} ${pluralise(data.oltCount, 'OLT')}, ${data.tjCount} ${pluralise(data.tjCount, 'TJ', 'TJs')} and ${data.onuCount} ${pluralise(data.onuCount, 'ONU')}.`}
+                    </p>
                   </div>
-                  <h1 className="text-gradient mt-2 font-display text-[26px] font-semibold leading-tight tracking-tight sm:text-[32px]">
-                    {data.name}
-                  </h1>
-                  <p className="mt-2 max-w-2xl text-[12.5px] leading-relaxed text-muted-foreground">
-                    {data.description ??
-                      `${data.areaCount} service areas and ${data.tjCount} terminal joints in this district.`}
-                  </p>
                 </div>
 
-                {isAdmin ? (
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button onClick={() => setAreaDialog({ area: null })} className="h-9">
-                      <Plus className="size-4" />
-                      New area
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <span className="mr-1 hidden items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-[0.12em] text-emerald-600 sm:inline-flex dark:text-emerald-300">
+                    <span className="size-1.5 rounded-full bg-emerald-500" />
+                    {data.oltCount + data.tjCount + data.onuCount} devices
+                  </span>
+                  {isAdmin ? (
+                    <>
+                      <Button onClick={() => setAreaDialog({ area: null })} className="h-9">
+                        <Plus className="size-4" />
+                        New area
+                      </Button>
+                      <Button
+                        variant="subtle"
+                        size="icon"
+                        onClick={() => setDistrictDialogOpen(true)}
+                        aria-label="Edit district"
+                      >
+                        <Pencil className="size-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setDeleteDistrict(true)}
+                        aria-label="Delete district"
+                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </>
+                  ) : (
+                    <Button asChild variant="subtle" size="sm" className="h-9">
+                      <Link href="/map">
+                        Open national map
+                        <ArrowUpRight className="size-3.5" />
+                      </Link>
                     </Button>
-                    <Button
-                      variant="subtle"
-                      size="icon"
-                      onClick={() => setDistrictDialogOpen(true)}
-                      aria-label="Edit district"
-                    >
-                      <Pencil className="size-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => setDeleteDistrict(true)}
-                      aria-label="Delete district"
-                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
-                ) : null}
+                  )}
+                </div>
               </div>
 
-              <div className="relative mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <Stat label="Areas" value={data.areaCount} icon={Layers} tone="text-primary" />
-                <Stat label="Joints" value={data.tjCount} icon={Waypoints} tone="text-sky-500" />
-                <Stat label="Links" value={data.linkCount} icon={Cable} tone="text-teal-500" />
-                <Stat
-                  label="Cuts"
-                  value={data.cutCount}
-                  icon={Scissors}
-                  tone={data.cutCount > 0 ? 'text-rose-500' : 'text-muted-foreground'}
-                />
+              <div className="relative mt-5">
+                <div className="mb-2.5 flex items-end justify-between gap-3">
+                  <div>
+                    <p className="font-display text-[12px] font-semibold">District overview</p>
+                    <p className="mt-0.5 text-[10.5px] text-muted-foreground">
+                      Complete inventory across every service area and sub-area
+                    </p>
+                  </div>
+                  <span className="hidden font-mono text-[9.5px] text-muted-foreground sm:inline">
+                    {data.subAreaCount} sub-areas mapped
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+                  <MetricCard
+                    label="Service areas"
+                    value={data.areaCount}
+                    icon={MapPin}
+                    tone="primary"
+                    detail={`${data.subAreaCount} sub-areas`}
+                  />
+                  <MetricCard label="OLTs" value={data.oltCount} icon={Server} tone="sky" />
+                  <MetricCard label="TJs" value={data.tjCount} icon={Waypoints} tone="violet" />
+                  <MetricCard label="ONUs" value={data.onuCount} icon={User} tone="amber" />
+                  <MetricCard
+                    label="Fibre links"
+                    value={data.linkCount}
+                    icon={Cable}
+                    tone="emerald"
+                    detail="All endpoint types"
+                  />
+                  <MetricCard
+                    label="Cuts"
+                    value={data.cutCount + data.cutLinkCount}
+                    icon={Scissors}
+                    tone={data.cutCount + data.cutLinkCount > 0 ? 'rose' : 'emerald'}
+                    detail={`${data.cutCount} ${pluralise(data.cutCount, 'TJ')} · ${data.cutLinkCount} ${pluralise(data.cutLinkCount, 'link')}`}
+                  />
+                </div>
               </div>
             </section>
           ) : null}
@@ -254,7 +305,7 @@ export default function DistrictPage() {
             {isLoading && areas.length === 0 ? (
               <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
                 {[0, 1, 2, 3].map((index) => (
-                  <Skeleton key={index} className="h-[148px] w-full rounded-3xl" />
+                  <Skeleton key={index} className="h-[228px] w-full rounded-3xl" />
                 ))}
               </div>
             ) : filtered.length === 0 ? (
@@ -266,7 +317,7 @@ export default function DistrictPage() {
                 <p className="mt-1 text-[11.5px] text-muted-foreground">
                   {areas.length === 0
                     ? isAdmin
-                      ? 'Add the first area, then assign terminal joints to it from the map.'
+                      ? 'Add the first area, then assign TJs to it from the map.'
                       : 'Ask an admin to add service areas here.'
                     : 'Try a different area name or code.'}
                 </p>
@@ -279,52 +330,62 @@ export default function DistrictPage() {
               </div>
             ) : (
               <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-                {filtered.map((area, index) => (
+                {filtered.map((area, index) => {
+                  const cutTotal = area.cutCount + area.cutLinkCount;
+                  return (
                   <article
                     key={area.id}
                     className="group anim-rise relative overflow-hidden rounded-3xl border border-white/60 bg-white/55 p-4 shadow-[0_18px_50px_-38px_rgba(15,23,42,0.6)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-[0_28px_60px_-34px_rgba(20,184,166,0.5)] dark:border-white/[0.08] dark:bg-white/[0.035]"
                     style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}
                   >
+                    <div className="pointer-events-none absolute inset-x-0 -top-20 h-32 bg-gradient-to-br from-teal-400/15 via-cyan-400/10 to-transparent opacity-70 blur-2xl transition-opacity duration-500 group-hover:opacity-100" />
                     <Link href={`/areas/${area.id}`} className="relative block">
-                      <div className="flex items-start gap-2.5 pr-8">
-                        <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-white/60 bg-white/70 text-primary dark:border-white/10 dark:bg-white/[0.06]">
+                      <div className="flex items-start gap-3 pr-8">
+                        <span className="grid size-10 shrink-0 place-items-center rounded-2xl border border-white/60 bg-white/70 text-primary shadow-[0_12px_30px_-22px_rgba(20,184,166,0.9)] dark:border-white/10 dark:bg-white/[0.06]">
                           <MapPin className="size-4" />
                         </span>
                         <div className="min-w-0">
-                          <h3 className="truncate font-display text-[14.5px] font-semibold leading-tight">
-                            {area.name}
-                          </h3>
-                          <p className="mt-1 line-clamp-1 text-[10.5px] text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="truncate font-display text-[15px] font-semibold leading-tight">
+                              {area.name}
+                            </h3>
+                            {area.code ? (
+                              <span className="rounded-md bg-white/60 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold tracking-wide text-primary dark:bg-white/[0.06]">
+                                {area.code}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-1 line-clamp-2 min-h-7 text-[10.5px] leading-relaxed text-muted-foreground">
                             {area.description ??
-                              (area.code ? `${area.districtCode} · ${area.code}` : area.districtName)}
+                              `${area.oltCount + area.tjCount + area.onuCount} devices mapped in this service area.`}
                           </p>
                         </div>
                       </div>
 
-                      <div className="mt-3 flex items-center gap-2 text-[10px] text-muted-foreground">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-teal-500/10 px-2 py-0.5 font-semibold text-teal-600 dark:text-teal-300">
-                          <Waypoints className="size-2.5" />
-                          {area.tjCount} joints
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Cable className="size-2.5" />
-                          {area.linkCount} links
-                        </span>
-                        {area.cutCount > 0 ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 px-2 py-0.5 font-semibold text-rose-500">
-                            <Scissors className="size-2.5" />
-                            {area.cutCount}
-                          </span>
-                        ) : null}
+                      <div className="mt-3.5 grid grid-cols-4 gap-1.5">
+                        <AreaMetric label="OLT" value={area.oltCount} tone="text-sky-500" />
+                        <AreaMetric label="TJ" value={area.tjCount} tone="text-violet-500" />
+                        <AreaMetric label="ONU" value={area.onuCount} tone="text-amber-500" />
+                        <AreaMetric label="Links" value={area.linkCount} tone="text-teal-500" />
                       </div>
 
-                      <div className="mt-3 flex items-center justify-between">
-                        <span className="font-mono text-[9.5px] text-muted-foreground">
-                          {area.lat !== null && area.lng !== null
-                            ? `${area.lat.toFixed(3)}, ${area.lng.toFixed(3)}`
-                            : 'No coordinates yet'}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-primary transition-all duration-300 group-hover:gap-1.5">
+                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/50 pt-3 dark:border-white/[0.06]">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/55 px-2 py-0.5 text-[9px] font-medium text-muted-foreground dark:bg-white/[0.04]">
+                            <Layers className="size-2.5" />
+                            {area.subAreaCount} zones
+                          </span>
+                          <span
+                            className={cn(
+                              'inline-flex shrink-0 items-center gap-1 text-[9px] font-semibold',
+                              cutTotal > 0 ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400',
+                            )}
+                          >
+                            {cutTotal > 0 ? <Scissors className="size-2.5" /> : <span className="size-1.5 rounded-full bg-current" />}
+                            {cutTotal > 0 ? `${cutTotal} ${pluralise(cutTotal, 'cut')}` : 'Healthy'}
+                          </span>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-semibold text-primary transition-all duration-300 group-hover:gap-1.5">
                           Open map
                           <ArrowUpRight className="size-3.5" />
                         </span>
@@ -362,7 +423,8 @@ export default function DistrictPage() {
                       </div>
                     ) : null}
                   </article>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -399,7 +461,7 @@ export default function DistrictPage() {
               if (!open) setAreaToDelete(null);
             }}
             title={`Delete ${areaToDelete?.name ?? 'area'}?`}
-            description="The area is removed from this district. Terminal joints inside it stay on the network but become unassigned."
+            description="The area is removed from this district. TJs inside it stay on the network but become unassigned."
             confirmLabel="Delete area"
             loading={deleting}
             onConfirm={confirmDeleteArea}
@@ -409,7 +471,7 @@ export default function DistrictPage() {
             open={deleteDistrict}
             onOpenChange={setDeleteDistrict}
             title={`Delete ${data.name}?`}
-            description="Every area in this district is removed. Terminal joints stay on the national map but become unassigned."
+            description="Every area in this district is removed. TJs stay on the national map but become unassigned."
             confirmLabel="Delete district"
             loading={deleting}
             onConfirm={confirmDeleteDistrict}
@@ -420,28 +482,13 @@ export default function DistrictPage() {
   );
 }
 
-function Stat({
-  label,
-  value,
-  icon: Icon,
-  tone,
-}: {
-  label: string;
-  value: number;
-  icon: React.ComponentType<{ className?: string }>;
-  tone: string;
-}) {
+function AreaMetric({ label, value, tone }: { label: string; value: number; tone: string }) {
   return (
-    <div className="flex items-center gap-2.5 rounded-2xl border border-white/55 bg-white/50 px-3 py-2 dark:border-white/[0.07] dark:bg-white/[0.03]">
-      <span className={cn('grid size-8 place-items-center rounded-xl bg-white/60 dark:bg-white/[0.06]', tone)}>
-        <Icon className="size-3.5" />
-      </span>
-      <div className="min-w-0">
-        <p className="font-display text-[16px] font-semibold leading-none">{value}</p>
-        <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-          {label}
-        </p>
-      </div>
+    <div className="rounded-xl border border-white/55 bg-white/45 px-2 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.025]">
+      <p className={cn('font-display text-[14px] font-semibold leading-none', tone)}>{value}</p>
+      <p className="mt-1 text-[8px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        {label}
+      </p>
     </div>
   );
 }

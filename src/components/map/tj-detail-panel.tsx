@@ -173,7 +173,7 @@ export function TjDetailPanel({
                 {tjType === 'cut' ? (
                   <Badge variant="cut" className="gap-1">
                     <Scissors className="size-2.5" />
-                    Fibre Cut Joint
+                    Fibre Cut TJ
                   </Badge>
                 ) : tjType === 'pon_power' ? (
                   <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
@@ -199,7 +199,7 @@ export function TjDetailPanel({
 
               <SheetTitle className="font-mono text-[17px] tracking-wide">{tj.code}</SheetTitle>
               <SheetDescription>
-                {tj.name ?? 'Unnamed terminal joint'}
+                {tj.name ?? 'Unnamed TJ'}
                 {tj.address ? ` · ${tj.address}` : ''}
               </SheetDescription>
             </SheetHeader>
@@ -236,7 +236,7 @@ export function TjDetailPanel({
                   </div>
 
                   <p className="text-[11.5px] leading-relaxed text-rose-700/90 dark:text-rose-200/90">
-                    {tj.cutReason ?? 'Physical fibre cut reported at this joint location.'}
+                    {tj.cutReason ?? 'Physical fibre cut reported at this TJ location.'}
                   </p>
 
                   <div className="grid grid-cols-3 gap-1.5 pt-1 text-center font-mono text-[11px]">
@@ -472,8 +472,9 @@ export function TjDetailPanel({
                 ) : null}
               </div>
 
-              {/* INPUT CORE INVENTORY — splitter feeds are shown in their own section */}
-              {inventoryInputCores.length > 0 || splitterSections.length === 0 ? (
+              {/* INPUT CORE INVENTORY — a splitter joint shows only its S1, S2 … feeds,
+                  which live in the splitter sections above. */}
+              {splitterSections.length === 0 ? (
                 <section>
                   <div className="mb-2 flex items-end justify-between">
                     <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
@@ -486,7 +487,7 @@ export function TjDetailPanel({
                   </div>
                   {inventoryInputCores.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-[11px] text-muted-foreground">
-                      No cores recorded for this joint.
+                      No cores recorded for this TJ.
                     </p>
                   ) : (
                     <div className="space-y-1.5">
@@ -768,7 +769,7 @@ export function TjDetailPanel({
               <SheetFooter className="flex-wrap">
                 <Button size="sm" onClick={() => onEdit(tj)} className="flex-1">
                   <Pencil className="size-3.5" />
-                  Edit joint
+                  Edit TJ
                 </Button>
                 <Button size="sm" variant="subtle" onClick={() => onLinkFrom(tj)}>
                   <Link2 className="size-3.5" />
@@ -788,7 +789,7 @@ export function TjDetailPanel({
               <SheetFooter>
                 <div className="flex w-full items-center gap-2 text-[10.5px] text-muted-foreground">
                   <ShieldCheck className="size-3.5 text-emerald-500" />
-                  Viewer access — ask an admin to modify this joint.
+                  Viewer access — ask an admin to modify this TJ.
                 </div>
               </SheetFooter>
             )}

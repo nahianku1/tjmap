@@ -4,7 +4,21 @@ import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { Cable, CheckCheck, CheckSquare, Loader2, RefreshCw, RotateCcw, Route, Trash2, Undo2, WifiOff, X } from 'lucide-react';
+import {
+  Cable,
+  CheckCheck,
+  CheckSquare,
+  CopyPlus,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Route,
+  Trash2,
+  Undo2,
+  Waypoints,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { Topbar } from '@/components/dashboard/topbar';
 import { Sidebar, type DeviceFilter } from '@/components/dashboard/sidebar';
@@ -63,6 +77,17 @@ import type { KmlImportPayload } from '@/lib/kml';
 import { cn, formatDistance } from '@/lib/utils';
 import { routeLengthMeters } from '@/lib/route';
 import { devicePorts } from '@/lib/device-ports';
+import {
+  copyOltInput,
+  copyOnuInput,
+  copyTjInput,
+  copiedLabel,
+  COPY_STAGGER,
+  nextCopyCode,
+  nextCopyName,
+  withCopyToken,
+  type CopiedDevice,
+} from '@/lib/device-copy';
 import { tiaCoreColor, tiaCoreLabel, type FibreCableType } from '@/lib/fibre-cores';
 
 const NetworkMap = dynamic(
@@ -153,7 +178,9 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   const olts = localOlts;
   const onus = localOnus;
   const links = localLinks;
-  const cutCount = useMemo(() => tjs.filter((tj) => tj.isCut).length, [tjs]);
+  const cutTjCount = useMemo(() => tjs.filter((tj) => tj.isCut).length, [tjs]);
+  const cutLinkCount = useMemo(() => links.filter((link) => link.status === 'cut').length, [links]);
+  const cutCount = cutTjCount + cutLinkCount;
 
   const [mode, setMode] = useState<MapMode>('idle');
   const [selectedTjId, setSelectedTjId] = useState<string | null>(null);
@@ -216,6 +243,20 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  /** Devices held by Ctrl+C, and the map point Ctrl+V pastes them at. */
+  const [clipboard, setClipboard] = useState<CopiedDevice[] | null>(null);
+  // The "copied" pill is only a confirmation, so it fades out on its own; the
+  // clipboard itself stays loaded for Ctrl+V.
+  const [clipboardPillVisible, setClipboardPillVisible] = useState(false);
+  /** Devices Ctrl/⌘-clicked on the map: the explicit sources for Ctrl+C. */
+  const [copyTargets, setCopyTargets] = useState<CopiedDevice[]>([]);
+  /** Guards a held-down Ctrl+V from creating the same copy twice. */
+  const pastingRef = useRef(false);
+  const pointerRef = useRef<{ lat: number; lng: number } | null>(null);
+  const copySelectedIds = useMemo(
+    () => new Set(copyTargets.map((item) => item.device.id)),
+    [copyTargets],
+  );
   const [transferOpen, setTransferOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   /** Per-sub-area actions from the inventory cards. */
@@ -694,7 +735,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       else if (d.kind === 'onu') onuCount++;
     });
     const parts: string[] = [];
-    if (tjCount > 0) parts.push(`${tjCount} Joint${tjCount > 1 ? 's' : ''}`);
+    if (tjCount > 0) parts.push(`${tjCount} TJ${tjCount > 1 ? 's' : ''}`);
     if (oltCount > 0) parts.push(`${oltCount} OLT${oltCount > 1 ? 's' : ''}`);
     if (onuCount > 0) parts.push(`${onuCount} ONU${onuCount > 1 ? 's' : ''}`);
     return {
@@ -800,6 +841,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   }, []);
 
   const handleSelectTj = useCallback((id: string) => {
+    setCopyTargets([]);
     setSelectedTjId(id);
     setSelectedLinkId(null);
     setSelectedOltId(null);
@@ -809,6 +851,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   const handleSelectLink = useCallback(
     (id: string) => {
       if (!links.some((item) => item.id === id)) return;
+      setCopyTargets([]);
       setSelectedTjId(null);
       setSelectedOltId(null);
       setSelectedOnuId(null);
@@ -818,6 +861,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   );
 
   const handleSelectOlt = useCallback((id: string) => {
+    setCopyTargets([]);
     setSelectedOltId(id);
     setSelectedTjId(null);
     setSelectedLinkId(null);
@@ -825,11 +869,314 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   }, []);
 
   const handleSelectOnu = useCallback((id: string) => {
+    setCopyTargets([]);
     setSelectedOnuId(id);
     setSelectedTjId(null);
     setSelectedOltId(null);
     setSelectedLinkId(null);
   }, []);
+
+  // ── Copy / paste on the map ─────────────────────────────────────────────
+  // A plain left click opens the details panel; Ctrl/⌘+click toggles a device
+  // in the copy selection and leaves the panel closed. Ctrl+C snapshots the
+  // whole selection and Ctrl+V creates independent copies where the pointer is.
+  // Links are never copyable.
+  const handleCtrlSelectDevice = useCallback(
+    (device: { kind: DeviceKind; id: string }) => {
+      let target: CopiedDevice | null = null;
+      if (device.kind === 'tj') {
+        const tj = tjs.find((item) => item.id === device.id);
+        if (tj) target = { kind: 'tj', device: tj };
+      } else if (device.kind === 'olt') {
+        const olt = olts.find((item) => item.id === device.id);
+        if (olt) target = { kind: 'olt', device: olt };
+      } else {
+        const onu = onus.find((item) => item.id === device.id);
+        if (onu) target = { kind: 'onu', device: onu };
+      }
+      if (!target) return;
+      const picked = target;
+      setCopyTargets((current) => {
+        const alreadyPicked = current.some(
+          (item) => item.kind === picked.kind && item.device.id === picked.device.id,
+        );
+        if (alreadyPicked) {
+          return current.filter(
+            (item) => !(item.kind === picked.kind && item.device.id === picked.device.id),
+          );
+        }
+        return [...current, picked];
+      });
+    },
+    [olts, onus, tjs],
+  );
+
+  const pasteCopiedDevices = useCallback(async () => {
+    if (!clipboard || clipboard.length === 0 || pastingRef.current) return;
+    if (!isAdmin) {
+      toast.error('Viewer seat', { description: 'Only admins can add devices.' });
+      return;
+    }
+
+    const pointer = pointerRef.current;
+    const takenCodes = new Set(
+      [
+        ...tjs.map((tj) => tj.code),
+        ...olts.map((olt) => olt.code),
+        ...onus.map((onu) => onu.username),
+      ].map((value) => value.toLowerCase()),
+    );
+    const takenNames = new Set(olts.map((olt) => olt.name.toLowerCase()));
+
+    // Every copy of a batch gets its own grid cell around the pointer (or around
+    // its own source when the pointer has left the map), never the same spot.
+    const step = COPY_STAGGER * 2;
+    const positions = clipboard.map((source, index) => {
+      const baseLat = pointer?.lat ?? source.device.lat;
+      const baseLng = pointer?.lng ?? source.device.lng;
+      if (baseLat === null || baseLng === null) return null;
+      return {
+        lat: baseLat + Math.floor(index / 3) * step,
+        lng: baseLng + (index % 3) * step,
+      };
+    });
+    if (positions.every((point) => point === null)) {
+      toast.error('Point at the map first', {
+        description: 'Hover where the copies should go, then press Ctrl+V.',
+      });
+      return;
+    }
+
+    const placementFor = (source: CopiedDevice, point: { lat: number; lng: number }) => {
+      const device = source.device;
+      const area = areaId ?? device.areaId ?? null;
+      const sameArea = !areaId || !device.areaId || areaId === device.areaId;
+      return {
+        lat: point.lat,
+        lng: point.lng,
+        areaId: area,
+        subAreaId: sameArea ? (device.subAreaId ?? null) : null,
+      };
+    };
+    const codeFor = (source: CopiedDevice) => {
+      if (source.kind === 'tj') return nextCopyCode(source.device.code, takenCodes, 40);
+      if (source.kind === 'olt') return nextCopyCode(source.device.code, takenCodes, 14);
+      return nextCopyCode(source.device.username, takenCodes, 80);
+    };
+    const nameFor = (source: CopiedDevice) => {
+      if (source.kind === 'tj') {
+        return source.device.name ? nextCopyName(source.device.name, takenNames, 120) : undefined;
+      }
+      if (source.kind === 'olt') return nextCopyName(source.device.name, takenNames, 80);
+      return undefined;
+    };
+    const maxCodeLength = (source: CopiedDevice) =>
+      source.kind === 'olt' ? 14 : source.kind === 'onu' ? 80 : 40;
+    const createCopy = (
+      source: CopiedDevice,
+      placement: { lat: number; lng: number; areaId: string | null; subAreaId: string | null },
+      code: string,
+      name?: string,
+    ) => {
+      if (source.kind === 'tj') {
+        return api.createTj(copyTjInput(source.device, { ...placement, code, name }));
+      }
+      if (source.kind === 'olt') {
+        return api.createOlt(
+          copyOltInput(source.device, { ...placement, code, name: name ?? source.device.name }),
+        );
+      }
+      return api.createOnu(copyOnuInput(source.device, { ...placement, username: code }));
+    };
+
+    pastingRef.current = true;
+    const created: { kind: CopiedDevice['kind']; id: string }[] = [];
+    let failed = 0;
+    let failure: unknown = null;
+    try {
+      for (let index = 0; index < clipboard.length; index += 1) {
+        const source = clipboard[index];
+        const point = positions[index];
+        if (!point) {
+          failed += 1;
+          continue;
+        }
+        const placement = placementFor(source, point);
+        const code = codeFor(source);
+        const name = nameFor(source);
+        // Reserve this copy's names so the next one takes the following suffix.
+        takenCodes.add(code.toLowerCase());
+        if (name) takenNames.add(name.toLowerCase());
+        try {
+          try {
+            const saved = await createCopy(source, placement, code, name);
+            created.push({ kind: source.kind, id: saved.id });
+          } catch (err) {
+            // Device codes are unique network-wide, so a copy can still collide
+            // with a device filed in another area; retry once with a token.
+            if (!(err instanceof ApiError) || (err.status !== 400 && err.status !== 409)) throw err;
+            const saved = await createCopy(
+              source,
+              placement,
+              withCopyToken(code, maxCodeLength(source)),
+              source.kind === 'olt' && name ? withCopyToken(name, 80) : name,
+            );
+            created.push({ kind: source.kind, id: saved.id });
+          }
+        } catch (err) {
+          failed += 1;
+          failure = err;
+        }
+      }
+
+      await mutate();
+      if (created.length === 1) {
+        const only = created[0];
+        if (only.kind === 'tj') handleSelectTj(only.id);
+        else if (only.kind === 'olt') handleSelectOlt(only.id);
+        else handleSelectOnu(only.id);
+      }
+      if (created.length > 0) {
+        const title = created.length === 1 ? 'Device pasted' : `${created.length} devices pasted`;
+        const first = positions.find(
+          (point): point is { lat: number; lng: number } => point !== null,
+        );
+        if (first) {
+          toast.success(title, {
+            description: `Placed around ${first.lat.toFixed(5)}, ${first.lng.toFixed(5)}.`,
+          });
+        } else {
+          toast.success(title);
+        }
+      }
+      if (failed > 0) {
+        toast.error(
+          failed === 1 ? 'One device could not be pasted' : `${failed} devices could not be pasted`,
+          {
+            description:
+              failure instanceof ApiError ? failure.message : 'The server rejected the copy.',
+          },
+        );
+      }
+      // Stagger the next paste instead of stacking it on the same coordinate.
+      if (pointer) {
+        pointerRef.current = { lat: pointer.lat + COPY_STAGGER, lng: pointer.lng + COPY_STAGGER };
+      }
+    } finally {
+      pastingRef.current = false;
+    }
+  }, [
+    areaId,
+    clipboard,
+    handleSelectOnu,
+    handleSelectOlt,
+    handleSelectTj,
+    isAdmin,
+    mutate,
+    olts,
+    onus,
+    tjs,
+  ]);
+
+  useEffect(() => {
+    if (!clipboard || clipboard.length === 0) {
+      setClipboardPillVisible(false);
+      return;
+    }
+    setClipboardPillVisible(true);
+    const timer = window.setTimeout(() => setClipboardPillVisible(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [clipboard]);
+
+  // Ctrl+C snapshots the Ctrl+clicked devices (or the one whose panel is open);
+  // Ctrl+V drops the whole batch at the pointer. A link is never copied, and the
+  // shortcut says so instead of silently doing nothing.
+  useEffect(() => {
+    function isTypingTarget(target: EventTarget | null) {
+      const element = target as HTMLElement | null;
+      if (!element) return false;
+      return (
+        element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable
+      );
+    }
+    function handleCopyPaste(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'c' && key !== 'v') return;
+      // The detail sheets stay open while a device is selected, so only the
+      // add/edit forms block the shortcuts.
+      const formOpen =
+        tjFormOpen ||
+        Boolean(oltForm) ||
+        Boolean(onuForm) ||
+        Boolean(linkDialog) ||
+        Boolean(linkTypePicker) ||
+        Boolean(subAreaForm) ||
+        Boolean(subAreaExport) ||
+        Boolean(subAreaImport) ||
+        transferOpen ||
+        exportOpen;
+      if (isTypingTarget(event.target) || formOpen) return;
+
+      if (key === 'c') {
+        const selection: CopiedDevice[] =
+          copyTargets.length > 0
+            ? copyTargets
+            : selectedTj
+              ? [{ kind: 'tj', device: selectedTj }]
+              : selectedOlt
+                ? [{ kind: 'olt', device: selectedOlt }]
+                : selectedOnu
+                  ? [{ kind: 'onu', device: selectedOnu }]
+                  : [];
+        if (selection.length === 0) {
+          if (selectedLink) {
+            setClipboard(null);
+            toast.error("Links can't be copied", {
+              description: 'Ctrl+click a TJ, OLT or ONU to select it for copying.',
+            });
+          }
+          return;
+        }
+        event.preventDefault();
+        setClipboard(selection);
+        toast.success(
+          selection.length === 1
+            ? `${copiedLabel(selection[0])} copied`
+            : `${selection.length} devices copied`,
+          {
+            description: 'Hover the map and press Ctrl+V to paste the copies.',
+            duration: 3000,
+          },
+        );
+        return;
+      }
+
+      if (!clipboard || clipboard.length === 0 || pastingRef.current) return;
+      event.preventDefault();
+      void pasteCopiedDevices();
+    }
+    window.addEventListener('keydown', handleCopyPaste);
+    return () => window.removeEventListener('keydown', handleCopyPaste);
+  }, [
+    clipboard,
+    copyTargets,
+    exportOpen,
+    linkDialog,
+    linkTypePicker,
+    oltForm,
+    onuForm,
+    pasteCopiedDevices,
+    selectedLink,
+    selectedOlt,
+    selectedOnu,
+    selectedTj,
+    subAreaExport,
+    subAreaForm,
+    subAreaImport,
+    tjFormOpen,
+    transferOpen,
+  ]);
 
   // The route stays highlighted; clicking a joint in the chain opens its panel.
   const handleRouteNodeSelect = useCallback(
@@ -861,7 +1208,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         return;
       }
       if (!isAdmin) {
-        toast.error('Viewer seat', { description: 'Only admins can add terminal joints.' });
+        toast.error('Viewer seat', { description: 'Only admins can add TJs.' });
         setMode('idle');
         return;
       }
@@ -899,6 +1246,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
 
   const handleBackgroundClick = useCallback(() => {
     if (mode === 'idle') {
+      setCopyTargets([]);
       setSelectedLinkId(null);
       setSelectedOltId(null);
       setSelectedOnuId(null);
@@ -923,8 +1271,8 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
     setMode('add-cut-tj');
     toast.info('Add Fibre Cut TJ', {
       description: area
-        ? `Click the map inside ${area.name} to place the cut joint.`
-        : 'Click the map inside Bangladesh to place the cut joint.',
+        ? `Click the map inside ${area.name} to place the cut TJ.`
+        : 'Click the map inside Bangladesh to place the cut TJ.',
     });
   }, [isAdmin, area]);
 
@@ -1031,10 +1379,11 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       const snapshot = createMapTransfer(
         { olts, tjs, links, onus },
         area ? { id: area.id, name: `${area.districtName} · ${area.name}` } : null,
+        data.subAreas ?? [],
       );
       downloadMapTransfer(snapshot, mapTransferFilename(area?.name ?? null, fileName));
       toast.success('Map exported', {
-        description: `${snapshot.olts.length} OLT · ${snapshot.tjs.length} TJ · ${snapshot.onus.length} ONU · ${snapshot.links.length} links`,
+        description: `${snapshot.olts.length} OLT · ${snapshot.tjs.length} TJ · ${snapshot.onus.length} ONU · ${snapshot.links.length} links${snapshot.subAreas.length > 0 ? ` · ${snapshot.subAreas.length} sub-area${snapshot.subAreas.length === 1 ? '' : 's'}` : ''}`,
       });
     },
     [data, olts, tjs, links, onus, area],
@@ -1856,7 +2205,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       applyDeviceDeletion(deleted.id, 'tj');
       await mutate();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : 'Could not delete this joint');
+      toast.error(err instanceof ApiError ? err.message : 'Could not delete this TJ');
     } finally {
       setDeleting(false);
     }
@@ -2002,8 +2351,11 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       <div className="relative flex h-full w-full flex-col overflow-hidden app-shell">
         <Topbar
           tjCount={tjs.length}
+          oltCount={olts.length}
+          onuCount={onus.length}
           linkCount={links.length}
           cutCount={cutCount}
+          subAreaCount={areaId ? (data?.subAreas?.length ?? 0) : undefined}
           contextLabel={area ? `${area.districtName} · ${area.name}` : undefined}
           sidebarOpen={!sidebarCollapsed}
           onToggleSidebar={() => {
@@ -2069,6 +2421,11 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
               onSelectTj={handleSelectTj}
               onSelectLink={handleSelectLink}
               onMapClick={handleMapClick}
+              onPointerMove={(point) => {
+                pointerRef.current = point;
+              }}
+              onCtrlSelectDevice={handleCtrlSelectDevice}
+              copySelectedIds={copySelectedIds}
               onBackgroundClick={handleBackgroundClick}
               pinnedLocation={pinnedLocation}
               onClearPinnedLocation={handleClearPinnedLocation}
@@ -2125,6 +2482,35 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
               links={visibleLinks}
               onCancelMode={cancelMode}
             />
+
+            {(copyTargets.length > 0 || (clipboardPillVisible && (clipboard?.length ?? 0) > 0)) && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center px-4">
+                <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/60 bg-background/95 py-1.5 pl-3 pr-1.5 text-[10.5px] shadow-xl backdrop-blur dark:border-white/10">
+                  <CopyPlus className="size-3.5 shrink-0 text-cyan-500" />
+                  <span className="font-semibold text-foreground">
+                    {copyTargets.length > 0
+                      ? `${copyTargets.length} device${copyTargets.length === 1 ? '' : 's'} selected`
+                      : `${clipboard?.length ?? 0} device${(clipboard?.length ?? 0) === 1 ? '' : 's'} copied`}
+                  </span>
+                  <span className="hidden text-muted-foreground sm:inline">
+                    {copyTargets.length > 0
+                      ? 'Ctrl+C to copy · Ctrl+V to paste'
+                      : 'Ctrl+V on the map to paste'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCopyTargets([]);
+                      setClipboard(null);
+                    }}
+                    aria-label="Clear the copy selection"
+                    className="grid size-6 place-items-center rounded-full text-muted-foreground transition hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {connecting ? (
               <div className="pointer-events-none absolute inset-x-0 top-4 z-30 flex justify-center px-4">
@@ -2507,7 +2893,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           if (!open) setSubAreaToDelete(null);
         }}
         title={`Delete ${subAreaToDelete?.name ?? 'sub-area'}?`}
-        description="The sub-area is removed together with every terminal joint, OLT, ONU and fibre link filed under it. Links reaching outside devices are removed too. This cannot be undone."
+        description="The sub-area is removed together with every TJ, OLT, ONU and link filed under it. Links reaching outside devices are removed too. This cannot be undone."
         confirmLabel="Delete sub-area"
         loading={deletingSubArea}
         onConfirm={confirmDeleteSubArea}
@@ -2517,7 +2903,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         open={deleteAllSubAreasOpen}
         onOpenChange={setDeleteAllSubAreasOpen}
         title="Delete all sub-areas?"
-        description={`Every sub-area in ${area?.name ?? 'this area'} is removed together with every terminal joint, OLT, ONU and fibre link filed under them. Links reaching outside devices are removed too. This cannot be undone.`}
+        description={`Every sub-area in ${area?.name ?? 'this area'} is removed together with every TJ, OLT, ONU and link filed under them. Links reaching outside devices are removed too. This cannot be undone.`}
         confirmLabel="Delete all sub-areas"
         loading={deletingAllSubAreas}
         onConfirm={confirmDeleteAllSubAreas}
@@ -2561,6 +2947,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         onOpenChange={setExportOpen}
         defaultFileName={mapTransferFilename(area?.name ?? null)}
         counts={{ olts: olts.length, tjs: tjs.length, onus: onus.length, links: links.length }}
+        subAreaCount={data?.subAreas?.length ?? 0}
         onExport={exportMap}
       />
 
@@ -2683,7 +3070,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           if (!open) setOltToDelete(null);
         }}
         title={`Delete ${oltToDelete?.name ?? 'OLT'}?`}
-        description="The OLT is removed and its joints keep their location but lose the OLT link."
+        description="The OLT is removed and its TJs keep their location but lose the OLT link."
         confirmLabel="Delete OLT"
         loading={deleting}
         onConfirm={async () => {
@@ -2744,9 +3131,9 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         onOpenChange={(open) => {
           if (!open) setTjToDelete(null);
         }}
-        title={`Delete ${tjToDelete?.code ?? 'joint'}?`}
-        description="This removes the terminal joint and every fibre link attached to it. This cannot be undone."
-        confirmLabel="Delete joint"
+        title={`Delete ${tjToDelete?.code ?? 'TJ'}?`}
+        description="This removes the TJ and every link attached to it. This cannot be undone."
+        confirmLabel="Delete TJ"
         loading={deleting}
         onConfirm={confirmDeleteTj}
       />
