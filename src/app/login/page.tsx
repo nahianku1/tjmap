@@ -42,8 +42,8 @@ export default function LoginPage() {
   }
 
   function fillDemo(role: 'admin' | 'user') {
-    setEmail(role === 'admin' ? 'admin@isptj.app' : 'user@isptj.app');
-    setPassword(role === 'admin' ? 'Admin@12345' : 'User@12345');
+    setEmail(role === 'admin' ? 'himelku1@gmail.com' : 'user@isptj.app');
+    setPassword(role === 'admin' ? 'Admin123' : 'User@12345');
     setError(null);
   }
 
