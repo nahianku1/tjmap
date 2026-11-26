@@ -38,7 +38,7 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import type { Core, CoreStatus, FibreLink, Olt, Tj } from '@/lib/types';
 import { CorePatchLine, linkPatches, type CorePatch } from '@/components/map/core-patch-line';
-import { cn, formatDistance, totalCores } from '@/lib/utils';
+import { cn, coordinateText, coordinatesText, formatDistance, totalCores } from '@/lib/utils';
 import { assessOpticalPower, calculateOutputPower, getSplitterLossDb } from '@/lib/optical';
 import { findUpstreamPower, getTjInputCoreLabel } from '@/lib/core-power';
 import { splitterFeedLabels, splitterFeedName, tjCoreUnavailable } from '@/lib/device-ports';
@@ -151,7 +151,7 @@ export function TjDetailPanel({
   async function copyCoordinates() {
     if (!tj) return;
     try {
-      await navigator.clipboard.writeText(`${tj.lat.toFixed(6)}, ${tj.lng.toFixed(6)}`);
+      await navigator.clipboard.writeText(coordinatesText(tj.lat, tj.lng));
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
       toast.success('Coordinates copied');
@@ -445,13 +445,17 @@ export function TjDetailPanel({
                     <p className="text-[8.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                       Latitude
                     </p>
-                    <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">{tj.lat.toFixed(6)}</p>
+                    <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">
+                      {coordinateText(tj.lat)}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-white/55 bg-white/55 px-2.5 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
                     <p className="text-[8.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                       Longitude
                     </p>
-                    <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">{tj.lng.toFixed(6)}</p>
+                    <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">
+                      {coordinateText(tj.lng)}
+                    </p>
                   </div>
                 </div>
                 <p className="mt-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">

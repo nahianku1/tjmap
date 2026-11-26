@@ -11,13 +11,7 @@ interface AuthContextValue {
   status: Status;
   isAdmin: boolean;
   login: (input: { email: string; password: string }) => Promise<User>;
-  signup: (input: {
-    name: string;
-    email: string;
-    mobile: string;
-    password: string;
-    role: 'user' | 'admin';
-  }) => Promise<User>;
+  refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -74,21 +68,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return session.user;
   }, []);
 
-  const signup = useCallback(
-    async (input: {
-      name: string;
-      email: string;
-      mobile: string;
-      password: string;
-      role: 'user' | 'admin';
-    }) => {
-      const session = await api.signup(input);
-      applySession(session, setUser);
-      setStatus('authenticated');
-      return session.user;
-    },
-    [],
-  );
+  const refreshUser = useCallback(async () => {
+    try {
+      const fresh = await api.me();
+      setUser(fresh);
+    } catch {
+      // Keep the current user if the profile refresh fails.
+    }
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -108,10 +95,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       status,
       isAdmin: user?.role === 'admin',
       login,
-      signup,
+      refreshUser,
       logout,
     }),
-    [user, status, login, signup, logout],
+    [user, status, login, refreshUser, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

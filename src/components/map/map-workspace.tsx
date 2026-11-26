@@ -74,7 +74,7 @@ import {
   mapTransferFilename,
 } from '@/lib/map-transfer';
 import type { KmlImportPayload } from '@/lib/kml';
-import { cn, formatDistance } from '@/lib/utils';
+import { cn, coordinatesText, formatDistance } from '@/lib/utils';
 import { routeLengthMeters } from '@/lib/route';
 import { devicePorts } from '@/lib/device-ports';
 import {
@@ -1043,7 +1043,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         );
         if (first) {
           toast.success(title, {
-            description: `Placed around ${first.lat.toFixed(5)}, ${first.lng.toFixed(5)}.`,
+            description: `Placed around ${coordinatesText(first.lat, first.lng)}.`,
           });
         } else {
           toast.success(title);
@@ -1196,7 +1196,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           kind: 'point',
           lat: point.lat,
           lng: point.lng,
-          label: `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`,
+          label: coordinatesText(point.lat, point.lng),
         };
         if (routePicking === 'start') {
           setRouteStart(picked);

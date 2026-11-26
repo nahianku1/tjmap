@@ -133,19 +133,11 @@ export function CoreEditor({
               </span>
             ) : (
               <>
-                <label
-                  className="relative size-8 shrink-0 cursor-pointer rounded-lg border border-white/70 shadow-inner transition hover:scale-105 dark:border-white/20"
+                <span
+                  className="size-8 shrink-0 rounded-lg border border-white/70 shadow-inner dark:border-white/20"
                   style={{ backgroundColor: core.color }}
                   title="Core colour code"
-                >
-                  <input
-                    type="color"
-                    value={core.color}
-                    onChange={(event) => update(index, { color: event.target.value })}
-                    className="absolute inset-0 size-full cursor-pointer opacity-0"
-                    aria-label={`Colour for ${displayCoreLabel(core.label, index + 1)}`}
-                  />
-                </label>
+                />
 
                 <input
                   value={displayCoreLabel(core.label, index + 1)}

@@ -39,7 +39,7 @@ import type {
   SubArea,
   Tj,
 } from '@/lib/types';
-import { cn, formatDistance } from '@/lib/utils';
+import { cn, coordinatesText, formatDistance } from '@/lib/utils';
 import { routeLengthMeters } from '@/lib/route';
 import { computePowerBudgets, computeSpanLoss, type PowerBudget } from '@/lib/power-budget';
 import { splitterFeedLabels, splitterFeedName, tjCoreUnavailable } from '@/lib/device-ports';
@@ -224,7 +224,6 @@ export function LinkDialog({
   const [connectionLoss, setConnectionLoss] = useState('0.2');
   const [rows, setRows] = useState<CoreRow[]>([]);
   const [status, setStatus] = useState<LinkStatus>('active');
-  const [color, setColor] = useState<string | null>(null);
   const [subAreaId, setSubAreaId] = useState('none');
   const [subAreas, setSubAreas] = useState<SubArea[]>([]);
   const [notes, setNotes] = useState('');
@@ -245,7 +244,6 @@ export function LinkDialog({
     setConnectionLoss('0.2');
     setRows([]);
     setStatus('active');
-    setColor(null);
     setSubAreaId('none');
     setNotes('');
     setSaving(false);
@@ -274,7 +272,6 @@ export function LinkDialog({
       setAttenuation(String(link.attenuationDbPerKm ?? 0.35));
       setSpliceCount(String(link.spliceCount ?? 2));
       setConnectionLoss(String(link.connectionLossDb ?? 0.2));
-      setColor(link.color ?? null);
       setStatus(link.status);
       setSubAreaId(link.subAreaId ?? 'none');
       setNotes(link.notes ?? '');
@@ -289,7 +286,6 @@ export function LinkDialog({
     setAttenuation('0.35');
     setSpliceCount('2');
     setConnectionLoss('0.2');
-    setColor(null);
     // New cables start with 4 strands; names follow the TIA colour
     // code and ports picked in the map connection tool land on the first strand.
     const fresh = makeRows(4);
@@ -618,7 +614,6 @@ export function LinkDialog({
       attenuationDbPerKm: Number.isFinite(Number(attenuation)) ? Number(attenuation) : 0.35,
       spliceCount: Number.isFinite(Number(spliceCount)) ? Math.max(0, Math.round(Number(spliceCount))) : 2,
       connectionLossDb: Number.isFinite(Number(connectionLoss)) ? Number(connectionLoss) : 0.2,
-      color: color ?? null,
       fromCoreLabel: cores.find((core) => core.fromCoreLabel)?.fromCoreLabel ?? null,
       toCoreLabel: cores.find((core) => core.toCoreLabel)?.toCoreLabel ?? null,
       cores,
@@ -669,8 +664,8 @@ export function LinkDialog({
             {editing
               ? 'Inspect this fibre and map its cores to the devices at each end.'
               : type === 'core'
-                ? 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with 12 standard cores; add or delete strands and give each core a name, colour and connection state.'
-                : 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with one 12-core tube in the TIA colour code; add whole tubes and give each core a name, colour and connection state.'}
+                ? 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with 12 standard cores; add or delete strands and give each core a name and connection state.'
+                : 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with one 12-core tube in the TIA colour code; add whole tubes and give each core a name and connection state.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -1079,19 +1074,11 @@ export function LinkDialog({
                     </div>
                   ) : null}
                   <div className="grid grid-cols-[auto_minmax(0,1fr)_1fr_1fr_auto_auto] items-center gap-2 rounded-lg border border-white/50 bg-white/50 px-2 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
-                    <label
-                      className="relative size-4 shrink-0 cursor-pointer rounded-full border border-white/70 shadow-inner transition hover:scale-110 dark:border-white/20"
+                    <span
+                      className="size-4 shrink-0 rounded-full border border-white/70 shadow-inner dark:border-white/20"
                       style={{ backgroundColor: row.color }}
-                      title={`Edit ${row.label || tiaCoreLabel(index + 1)} colour`}
-                    >
-                      <input
-                        type="color"
-                        value={row.color}
-                        onChange={(event) => updateRow(index, { color: event.target.value })}
-                        aria-label={`Core ${index + 1} colour`}
-                        className="absolute inset-0 size-full cursor-pointer opacity-0"
-                      />
-                    </label>
+                      title={`${row.label || tiaCoreLabel(index + 1)} colour`}
+                    />
                     <input
                       value={row.label}
                       onChange={(event) => updateRow(index, { label: event.target.value })}
@@ -1204,41 +1191,6 @@ export function LinkDialog({
               }}
             />
           ) : null}
-
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/60 bg-white/40 px-3 py-2.5 dark:border-white/10 dark:bg-white/[0.03]">
-            <div>
-              <p className="text-[12px] font-semibold">Link colour</p>
-              <p className="text-[10px] text-muted-foreground">
-                Draw this cable in any colour on the map; default keeps the live cyan styling.
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {color ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 px-2 text-[11px]"
-                  onClick={() => setColor(null)}
-                >
-                  Default
-                </Button>
-              ) : null}
-              <label
-                className="relative grid size-9 cursor-pointer place-items-center rounded-xl border border-white/70 shadow-inner transition hover:scale-105 dark:border-white/15"
-                style={{ backgroundColor: color ?? '#67e8f9' }}
-                title={color ? `Link colour ${color}` : 'Pick a custom link colour'}
-              >
-                <input
-                  type="color"
-                  value={color ?? '#67e8f9'}
-                  onChange={(event) => setColor(event.target.value)}
-                  aria-label="Link colour"
-                  className="absolute inset-0 size-full cursor-pointer opacity-0"
-                />
-              </label>
-            </div>
-          </div>
 
           <div className="flex items-center justify-between rounded-xl border border-white/60 bg-white/40 px-3 py-2.5 dark:border-white/10 dark:bg-white/[0.03]">
             <div>
@@ -1427,7 +1379,7 @@ function DeviceInfoCard({
             {info.extra ? <p>{info.extra}</p> : null}
             <p>
               {info.lat != null && info.lng != null
-                ? `${info.lat.toFixed(5)}, ${info.lng.toFixed(5)}`
+                ? coordinatesText(info.lat, info.lng)
                 : 'No coordinates'}
               {' · '}{info.linkCount} existing link{info.linkCount === 1 ? '' : 's'}
             </p>

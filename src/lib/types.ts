@@ -6,6 +6,7 @@ export interface User {
   email: string;
   mobile: string;
   role: Role;
+  blocked: boolean;
   createdAt: string;
 }
 

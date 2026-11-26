@@ -169,16 +169,6 @@ function jsonBody(body: unknown): RequestInit {
 export const api = {
   baseUrl: BASE_URL,
 
-  signup(input: {
-    name: string;
-    email: string;
-    mobile: string;
-    password: string;
-    role: 'user' | 'admin';
-  }): Promise<AuthResponse> {
-    return request<AuthResponse>('/auth/signup', { method: 'POST', ...jsonBody(input) }, false);
-  },
-
   login(input: { email: string; password: string }): Promise<AuthResponse> {
     return request<AuthResponse>('/auth/login', { method: 'POST', ...jsonBody(input) }, false);
   },
@@ -189,6 +179,52 @@ export const api = {
 
   me(): Promise<User> {
     return request<User>('/auth/me');
+  },
+
+  updateProfile(input: { name?: string; email?: string; mobile?: string }): Promise<User> {
+    return request<User>('/auth/me', { method: 'PATCH', ...jsonBody(input) });
+  },
+
+  changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/auth/me/password', { method: 'POST', ...jsonBody(input) });
+  },
+
+  users(): Promise<User[]> {
+    return request<User[]>('/auth/users');
+  },
+
+  createUser(input: {
+    name: string;
+    email: string;
+    mobile: string;
+    password: string;
+    role: 'user' | 'admin';
+  }): Promise<User> {
+    return request<User>('/auth/users', { method: 'POST', ...jsonBody(input) });
+  },
+
+  updateUser(
+    id: string,
+    input: {
+      name?: string;
+      email?: string;
+      mobile?: string;
+      role?: 'user' | 'admin';
+      blocked?: boolean;
+    },
+  ): Promise<User> {
+    return request<User>(`/auth/users/${id}`, { method: 'PATCH', ...jsonBody(input) });
+  },
+
+  resetUserPassword(id: string, newPassword: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/auth/users/${id}/password`, {
+      method: 'POST',
+      ...jsonBody({ newPassword }),
+    });
+  },
+
+  deleteUser(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/auth/users/${id}`, { method: 'DELETE' });
   },
 
   network(): Promise<Network> {

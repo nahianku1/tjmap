@@ -37,7 +37,7 @@ import {
   type OnuChainDiagnosis,
   type OnuChainStatus,
 } from '@/lib/power-budget';
-import { cn, formatDistance } from '@/lib/utils';
+import { cn, coordinateText, coordinatesText, formatDistance } from '@/lib/utils';
 
 interface OnuDetailPanelProps {
   onu: Onu | null;
@@ -163,7 +163,7 @@ export function OnuDetailPanel({
   async function copyCoordinates() {
     if (!onu || onu.lat === null || onu.lng === null) return;
     try {
-      await navigator.clipboard.writeText(`${onu.lat.toFixed(6)}, ${onu.lng.toFixed(6)}`);
+      await navigator.clipboard.writeText(coordinatesText(onu.lat, onu.lng));
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
       toast.success('Coordinates copied');
@@ -521,7 +521,7 @@ export function OnuDetailPanel({
                       Latitude
                     </p>
                     <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">
-                      {onu.lat === null ? '—' : onu.lat.toFixed(6)}
+                      {coordinateText(onu.lat)}
                     </p>
                   </div>
                   <div className="rounded-xl border border-white/55 bg-white/55 px-2.5 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
@@ -529,7 +529,7 @@ export function OnuDetailPanel({
                       Longitude
                     </p>
                     <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">
-                      {onu.lng === null ? '—' : onu.lng.toFixed(6)}
+                      {coordinateText(onu.lng)}
                     </p>
                   </div>
                 </div>

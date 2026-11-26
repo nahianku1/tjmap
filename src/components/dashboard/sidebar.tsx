@@ -998,6 +998,7 @@ function DeviceLinkList({
       {entries.map(({ link, peerCode, peerKind, atFrom }) => {
         const PeerIcon = peerKind === 'olt' ? Server : peerKind === 'onu' ? User : Waypoints;
         const active = link.id === selectedLinkId;
+        const coreColor = coreSummary(link)?.core.color ?? '#22d3ee';
         return (
           <li key={link.id}>
             <button
@@ -1014,7 +1015,7 @@ function DeviceLinkList({
               <span className="flex w-full items-center gap-1.5">
                 <span
                   className={cn('size-1.5 shrink-0 rounded-full', link.status === 'cut' && 'bg-rose-500')}
-                  style={link.status === 'cut' ? undefined : { backgroundColor: link.color ?? '#22d3ee' }}
+                  style={link.status === 'cut' ? undefined : { backgroundColor: coreColor }}
                 />
                 <span className="min-w-0 truncate font-mono text-[9.5px] font-semibold text-foreground/85">
                   <Highlight text={link.fibreId} query={query} />

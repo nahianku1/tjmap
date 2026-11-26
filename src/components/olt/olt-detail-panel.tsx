@@ -16,7 +16,7 @@ import { Separator } from '@/components/ui/separator';
 import { Button } from '@/components/ui/button';
 import { CorePatchLine, linkPatches, type CorePatch } from '@/components/map/core-patch-line';
 import type { FibreLink, Olt } from '@/lib/types';
-import { formatDistance } from '@/lib/utils';
+import { coordinateText, coordinatesText, formatDistance } from '@/lib/utils';
 import { ponOnuCapacity, ponPortOccupancy } from '@/lib/pon-capacity';
 
 interface OltDetailPanelProps {
@@ -67,7 +67,7 @@ export function OltDetailPanel({
   async function copyCoordinates() {
     if (!olt || olt.lat === null || olt.lng === null) return;
     try {
-      await navigator.clipboard.writeText(`${olt.lat.toFixed(6)}, ${olt.lng.toFixed(6)}`);
+      await navigator.clipboard.writeText(coordinatesText(olt.lat, olt.lng));
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
       toast.success('Coordinates copied');
@@ -221,7 +221,7 @@ export function OltDetailPanel({
                       Latitude
                     </p>
                     <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">
-                      {olt.lat === null ? '—' : olt.lat.toFixed(6)}
+                      {coordinateText(olt.lat)}
                     </p>
                   </div>
                   <div className="rounded-xl border border-white/55 bg-white/55 px-2.5 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
@@ -229,7 +229,7 @@ export function OltDetailPanel({
                       Longitude
                     </p>
                     <p className="mt-1 font-mono text-[12px] font-semibold tabular-nums">
-                      {olt.lng === null ? '—' : olt.lng.toFixed(6)}
+                      {coordinateText(olt.lng)}
                     </p>
                   </div>
                 </div>

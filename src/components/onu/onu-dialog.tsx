@@ -26,6 +26,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api, ApiError } from '@/lib/api';
 import { ONU_CLASS_OPTIONS, getOnuClassInfo } from '@/lib/optical';
 import type { Area, FibreLink, Onu, OnuClass, PonType, SubArea } from '@/lib/types';
+import { coordinateText, coordinatesText } from '@/lib/utils';
 
 interface OnuDialogProps {
   open: boolean;
@@ -97,8 +98,8 @@ export function OnuDialog({
     setOnuClass(getOnuClassInfo(onu?.ponType, onu?.onuClass).onuClass);
     setAreaId(onu ? onu.areaId ?? 'none' : defaultAreaId ?? 'none');
     setSubAreaId(onu?.subAreaId ?? 'none');
-    setLat(onu?.lat != null ? String(onu.lat) : draftPoint ? draftPoint.lat.toFixed(6) : '');
-    setLng(onu?.lng != null ? String(onu.lng) : draftPoint ? draftPoint.lng.toFixed(6) : '');
+    setLat(onu?.lat != null ? coordinateText(onu.lat) : draftPoint ? coordinateText(draftPoint.lat) : '');
+    setLng(onu?.lng != null ? coordinateText(onu.lng) : draftPoint ? coordinateText(draftPoint.lng) : '');
     setNotes(onu?.notes ?? '');
 
     let cancelled = false;
@@ -201,7 +202,7 @@ export function OnuDialog({
           </DialogDescription>
           {draftPoint ? (
             <p className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1.5 font-mono text-[10.5px] text-amber-800 dark:text-amber-200">
-              Placed at {draftPoint.lat.toFixed(5)}, {draftPoint.lng.toFixed(5)}
+              Placed at {coordinatesText(draftPoint.lat, draftPoint.lng)}
             </p>
           ) : null}
         </DialogHeader>

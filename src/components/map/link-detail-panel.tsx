@@ -35,7 +35,7 @@ import { Separator } from '@/components/ui/separator';
 import type { DeviceKind, FibreLink } from '@/lib/types';
 import { computeSpanLoss } from '@/lib/power-budget';
 import { displayCoreLabel, tubeOf } from '@/lib/fibre-cores';
-import { cn, formatDistance } from '@/lib/utils';
+import { cn, coordinatesText, formatDistance } from '@/lib/utils';
 
 interface LinkDetailPanelProps {
   link: FibreLink | null;
@@ -110,18 +110,6 @@ export function LinkDetailPanel({
                   <Link2 className="size-3" />
                   {link.fibreId}
                 </span>
-                {link.color ? (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-md border border-white/60 bg-white/50 px-2 py-0.5 font-mono text-[10px] text-muted-foreground dark:border-white/10 dark:bg-white/[0.06]"
-                    title="Custom link colour"
-                  >
-                    <span
-                      className="size-2.5 rounded-full border border-white/60 dark:border-white/20"
-                      style={{ backgroundColor: link.color }}
-                    />
-                    {link.color.toUpperCase()}
-                  </span>
-                ) : null}
                 {!isAdmin ? <Badge variant="outline">Read only</Badge> : null}
               </div>
 
@@ -465,7 +453,7 @@ function EndpointCard({
       </p>
       {name ? <p className="truncate text-[10px] text-muted-foreground">{name}</p> : null}
       <p className="mt-1 font-mono text-[9.5px] text-muted-foreground">
-        {lat.toFixed(5)}, {lng.toFixed(5)}
+        {coordinatesText(lat, lng)}
       </p>
     </div>
   );

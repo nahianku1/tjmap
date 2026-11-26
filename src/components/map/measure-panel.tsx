@@ -1,10 +1,11 @@
 'use client';
 
-import { Pentagon, Ruler, Trash2, Undo2, X } from 'lucide-react';
-import { formatDistance } from '@/lib/utils';
+import { Check, Copy, Crosshair, Pentagon, Ruler, Trash2, Undo2, X } from 'lucide-react';
+import { coordinateText, formatDistance } from '@/lib/utils';
 
 export type MeasureKind = 'distance' | 'area';
-export type MeasureMode = 'none' | MeasureKind;
+/** `coords` is the coordinate picker: it reads a point instead of measuring. */
+export type MeasureMode = 'none' | MeasureKind | 'coords';
 
 export function formatArea(m2: number): string {
   if (!Number.isFinite(m2) || m2 <= 0) return '0 m²';
@@ -23,6 +24,11 @@ interface MeasurePanelProps {
   onStart: (kind: MeasureKind) => void;
   onUndo: () => void;
   onClear: () => void;
+  /** The coordinate picked so far, while the `coords` tool is open. */
+  coords: { lat: number; lng: number } | null;
+  coordsCopied: boolean;
+  onStartCoords: () => void;
+  onCopyCoords: () => void;
 }
 
 const TOOL_BUTTON =
@@ -41,6 +47,10 @@ export function MeasurePanel({
   onStart,
   onUndo,
   onClear,
+  coords,
+  coordsCopied,
+  onStartCoords,
+  onCopyCoords,
 }: MeasurePanelProps) {
   // Sits above the Network pulse card on wider screens, where that card is visible.
   const shell =
@@ -57,6 +67,10 @@ export function MeasurePanel({
           <button type="button" className={TOOL_BUTTON} onClick={() => onStart('area')}>
             <Pentagon className="size-3.5 text-primary" />
             Area
+          </button>
+          <button type="button" className={TOOL_BUTTON} onClick={onStartCoords}>
+            <Crosshair className="size-3.5 text-primary" />
+            Lat, Lng
           </button>
         </div>
       );
@@ -82,6 +96,52 @@ export function MeasurePanel({
         <button type="button" className={ICON_BUTTON} onClick={onClear} aria-label="Clear measurement">
           <X className="size-4" />
         </button>
+      </div>
+    );
+  }
+
+  if (mode === 'coords') {
+    return (
+      <div className={`${shell} w-[min(280px,calc(100vw-1.5rem))] p-3`}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">
+              <Crosshair className="size-3.5" />
+              Pick coordinates
+            </p>
+            {coords ? (
+              <div className="mt-1.5 space-y-0.5 font-mono text-[12.5px] font-semibold leading-tight tabular-nums">
+                <p>Lat {coordinateText(coords.lat)}</p>
+                <p>Lng {coordinateText(coords.lng)}</p>
+              </div>
+            ) : (
+              <p className="mt-1 text-[11px] text-muted-foreground">Click anywhere on the map.</p>
+            )}
+          </div>
+          <button
+            type="button"
+            className={ICON_BUTTON}
+            onClick={onClear}
+            aria-label="Close coordinate picker"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        {coords ? (
+          <button
+            type="button"
+            onClick={onCopyCoords}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-primary py-1.5 text-[11px] font-semibold text-primary-foreground transition hover:opacity-90"
+          >
+            {coordsCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            {coordsCopied ? 'Copied' : 'Copy lat, lng'}
+          </button>
+        ) : null}
+
+        <p className="mt-2 rounded-lg bg-foreground/[0.04] px-2 py-1.5 text-[10px] leading-relaxed text-muted-foreground">
+          Click the map to read any location, then paste the pair into a TJ, OLT or ONU form.
+        </p>
       </div>
     );
   }

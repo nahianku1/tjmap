@@ -590,12 +590,11 @@ body {
   width: 26px;
   height: 26px;
   border-radius: 999px;
-  background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.5), transparent 60%),
-    color-mix(in oklab, var(--core-color) 22%, #060b16);
-  border: 1px solid color-mix(in oklab, var(--core-color) 70%, transparent);
+  background: #0b1220;
+  border: 1px solid rgba(56, 189, 248, 0.75);
   box-shadow:
-    0 0 0 3px color-mix(in oklab, var(--core-color) 12%, transparent),
-    0 0 16px color-mix(in oklab, var(--core-color) 55%, transparent),
+    0 0 0 3px rgba(14, 165, 233, 0.14),
+    0 0 16px rgba(14, 165, 233, 0.45),
     0 8px 16px -9px rgba(0, 0, 0, 0.8);
   transition: box-shadow 220ms ease, transform 220ms ease;
 }
@@ -611,8 +610,8 @@ body {
 .tj-marker__icon {
   width: 14px;
   height: 14px;
-  color: #eaf6ff;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+  color: #7dd3fc;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.55));
 }
 
 .tj-marker__photo {
@@ -626,11 +625,7 @@ body {
 }
 
 .tj-marker__ring {
-  position: absolute;
-  inset: -5px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in oklab, var(--core-color) 45%, transparent);
-  opacity: 0.65;
+  display: none;
 }
 
 .tj-marker__chip {
@@ -669,9 +664,9 @@ html:not(.dark) .tj-marker__chip {
 .tj-marker.is-selected .tj-marker__pin {
   transform: scale(1.12);
   box-shadow:
-    0 0 0 6px color-mix(in oklab, var(--core-color) 18%, transparent),
-    0 0 26px color-mix(in oklab, var(--core-color) 75%, transparent),
-    0 12px 26px -12px rgba(0, 0, 0, 0.9);
+    0 0 0 5px rgba(56, 189, 248, 0.35),
+    0 0 24px rgba(56, 189, 248, 0.8),
+    0 12px 24px -10px rgba(0, 0, 0, 0.9);
 }
 
 .tj-marker.is-selected .tj-marker__chip {
@@ -734,8 +729,9 @@ html:not(.dark) .tj-marker__chip {
 .tj-marker.is-link-source .tj-marker__pin {
   transform: scale(1.08);
   box-shadow:
-    0 0 0 8px color-mix(in oklab, var(--core-color) 22%, transparent),
-    0 0 30px color-mix(in oklab, var(--core-color) 70%, transparent);
+    0 0 0 6px rgba(56, 189, 248, 0.28),
+    0 0 24px rgba(56, 189, 248, 0.7),
+    0 8px 16px -9px rgba(0, 0, 0, 0.8);
 }
 
 .tj-marker__pulse {

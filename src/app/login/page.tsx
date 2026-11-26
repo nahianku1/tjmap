@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Eye, EyeOff, Loader2, Lock, Mail, ShieldAlert, UserRound } from 'lucide-react';
 import { toast } from 'sonner';
@@ -168,15 +167,6 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <p className="mt-6 text-center text-[12px] text-muted-foreground">
-          Need network access?{' '}
-          <Link
-            href="/signup"
-            className="font-semibold text-foreground underline decoration-primary/40 decoration-2 underline-offset-4 transition hover:decoration-primary"
-          >
-            Request an account
-          </Link>
-        </p>
       </div>
     </AuthShell>
   );

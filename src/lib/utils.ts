@@ -6,6 +6,28 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/**
+ * Latitude/longitude text at full precision: eight decimals (about a centimetre),
+ * with trailing zeros trimmed, so nothing picked on the map is lost.
+ */
+export function coordinateText(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const text = value
+    .toFixed(8)
+    .replace(/0+$/, '')
+    .replace(/\.$/, '');
+  return text === '-0' ? '0' : text;
+}
+
+/** The "lat, lng" pair used on screen and when copying coordinates. */
+export function coordinatesText(
+  lat: number | null | undefined,
+  lng: number | null | undefined,
+): string {
+  if (lat == null || lng == null) return '—';
+  return `${coordinateText(lat)}, ${coordinateText(lng)}`;
+}
+
 export function formatDistance(metres: number | null | undefined): string {
   if (metres == null) return '—';
   if (metres < 1000) return `${Math.round(metres)} m`;

@@ -24,7 +24,7 @@ import {
 } from '@/lib/route-graph';
 import type { StreetState } from '@/lib/street-route';
 import type { Olt, Onu, Tj } from '@/lib/types';
-import { cn, formatDistance } from '@/lib/utils';
+import { cn, coordinatesText, formatDistance } from '@/lib/utils';
 
 export type RouteTarget =
   | { kind: 'device'; key: string }
@@ -187,7 +187,7 @@ function EndpointField({
       kind: 'point',
       lat: parsed.lat,
       lng: parsed.lng,
-      label: `${parsed.lat.toFixed(5)}, ${parsed.lng.toFixed(5)}`,
+      label: coordinatesText(parsed.lat, parsed.lng),
     });
     setQuery('');
     setOpen(false);
@@ -243,7 +243,7 @@ function EndpointField({
             <p className="truncate text-[11.5px] font-semibold">{displayName}</p>
             <p className="truncate font-mono text-[9.5px] text-muted-foreground">
               {value.kind === 'point'
-                ? `${value.lat.toFixed(5)}, ${value.lng.toFixed(5)}`
+                ? coordinatesText(value.lat, value.lng)
                 : 'Fibre device'}
             </p>
           </div>
@@ -292,7 +292,7 @@ function EndpointField({
                 >
                   <Crosshair className="size-3.5 shrink-0 text-primary" />
                   <span className="font-mono text-[11px]">
-                    Go to {parsed.lat.toFixed(5)}, {parsed.lng.toFixed(5)}
+                    Go to {coordinatesText(parsed.lat, parsed.lng)}
                   </span>
                 </button>
               ) : deviceMatches.length === 0 && placeResults.length === 0 && !loading ? (

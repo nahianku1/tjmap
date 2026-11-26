@@ -25,7 +25,7 @@ import {
   type SearchResultItem,
 } from '@/lib/geocoding';
 import type { FibreLink, Olt, Onu, Tj } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, coordinatesText } from '@/lib/utils';
 
 interface LocationSearchProps {
   tjs: Tj[];
@@ -407,7 +407,7 @@ export function LocationSearch({
                           </p>
                         </div>
                         <span className="shrink-0 font-mono text-[9px] text-muted-foreground/75">
-                          {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                          {coordinatesText(item.lat, item.lng)}
                         </span>
                       </button>
                     );
@@ -500,7 +500,7 @@ export function LocationSearch({
                           </p>
                         </div>
                         <span className="shrink-0 font-mono text-[9px] text-muted-foreground/75">
-                          {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                          {coordinatesText(item.lat, item.lng)}
                         </span>
                       </button>
                     );
@@ -551,7 +551,7 @@ export function LocationSearch({
                           </p>
                         </div>
                         <span className="shrink-0 font-mono text-[9px] text-muted-foreground/75">
-                          {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                          {coordinatesText(item.lat, item.lng)}
                         </span>
                       </button>
                     );
@@ -602,7 +602,7 @@ export function LocationSearch({
                           </p>
                         </div>
                         <span className="shrink-0 font-mono text-[9px] text-muted-foreground/75">
-                          {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                          {coordinatesText(item.lat, item.lng)}
                         </span>
                       </button>
                     );
@@ -653,7 +653,7 @@ export function LocationSearch({
                           </p>
                         </div>
                         <span className="shrink-0 font-mono text-[9px] text-muted-foreground/75">
-                          {item.lat.toFixed(4)}, {item.lng.toFixed(4)}
+                          {coordinatesText(item.lat, item.lng)}
                         </span>
                       </button>
                     );
@@ -692,7 +692,7 @@ export function LocationSearch({
                           </p>
                         </div>
                         <span className="font-mono text-[9px] text-muted-foreground/75 shrink-0">
-                          {item.lat.toFixed(3)}, {item.lng.toFixed(3)}
+                          {coordinatesText(item.lat, item.lng)}
                         </span>
                       </button>
                     );

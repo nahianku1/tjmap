@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { ChevronDown, LogOut, Mail, Phone, ShieldCheck, UserRound } from 'lucide-react';
+import { ChevronDown, LogOut, Mail, Phone, ShieldCheck, UserRound, Users } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,6 +71,16 @@ export function UserMenu() {
         </div>
 
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => router.push('/profile')}>
+          <UserRound className="size-4" />
+          Profile
+        </DropdownMenuItem>
+        {isAdmin ? (
+          <DropdownMenuItem onSelect={() => router.push('/users')}>
+            <Users className="size-4" />
+            Users
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem
           onSelect={async (event) => {
             event.preventDefault();

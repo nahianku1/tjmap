@@ -24,7 +24,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { api, ApiError } from '@/lib/api';
-import { cn } from '@/lib/utils';
+import { cn, coordinateText, coordinatesText } from '@/lib/utils';
 import { OltFrontPanel } from '@/components/olt/olt-front-panel';
 import { SubAreaDialog } from '@/components/directory/sub-area-dialog';
 import { displayCoreLabel } from '@/lib/fibre-cores';
@@ -182,8 +182,8 @@ export function OltDialog({
     setPonRows(initialPonRows(olt));
     setAreaId(olt?.areaId ?? defaultAreaId ?? 'none');
     setSubAreaId(olt?.subAreaId ?? 'none');
-    setLat(olt?.lat != null ? String(olt.lat) : draftPoint ? draftPoint.lat.toFixed(6) : '');
-    setLng(olt?.lng != null ? String(olt.lng) : draftPoint ? draftPoint.lng.toFixed(6) : '');
+    setLat(olt?.lat != null ? coordinateText(olt.lat) : draftPoint ? coordinateText(draftPoint.lat) : '');
+    setLng(olt?.lng != null ? coordinateText(olt.lng) : draftPoint ? coordinateText(draftPoint.lng) : '');
     setFibreId(olt?.fibreId ?? '');
     setNotes(olt?.notes ?? '');
 
@@ -320,7 +320,7 @@ export function OltDialog({
           </DialogDescription>
           {draftPoint && !olt ? (
             <p className="rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1.5 font-mono text-[10.5px] text-sky-800 dark:text-sky-200">
-              Placed at {draftPoint.lat.toFixed(5)}, {draftPoint.lng.toFixed(5)}
+              Placed at {coordinatesText(draftPoint.lat, draftPoint.lng)}
             </p>
           ) : null}
         </DialogHeader>

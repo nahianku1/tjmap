@@ -7,7 +7,8 @@ import { useTheme } from 'next-themes';
 import { Cable, Loader2, X } from 'lucide-react';
 import type { DeviceKind, FibreLink, LinkPathPoint, Olt, Onu, Tj } from '@/lib/types';
 import type { DevicePort } from '@/lib/device-ports';
-import { cn, formatDistance, primaryCore } from '@/lib/utils';
+import { cn, coordinateText, coordinatesText, formatDistance, primaryCore } from '@/lib/utils';
+import { linkColors } from '@/lib/link-colors';
 import {
   haversineMeters,
   pathLengthMeters,
@@ -272,11 +273,6 @@ function zoomWidth(zoom: number, stops: [number, number][]): number {
   return stops[stops.length - 1][1];
 }
 
-function linkBaseColor(link: FibreLink, dark: boolean): string {
-  if (link.status === 'cut') return dark ? '#fb7185' : '#dc2626';
-  return link.color ?? '#000000';
-}
-
 /** Blends a hex colour toward white (ratio > 0) or black (ratio < 0). */
 function mixHex(hex: string, ratio: number): string {
   const value = hex.replace('#', '');
@@ -293,18 +289,59 @@ function mixHex(hex: string, ratio: number): string {
 }
 
 /**
- * Colour of the travelling dashes drawn over a span. A span with no custom
- * colour keeps the default cyan; a coloured span gets a tint away from its own
- * colour, otherwise the dashes would sit invisibly on a line of the same colour
- * and the animated pattern would read as a solid stroke.
+ * Colour of the travelling dashes drawn over a span. The dashes are tinted away
+ * from the core colour under them, otherwise the animated pattern would sit
+ * invisibly on a line of the same colour.
  */
-function linkFlowColor(link: FibreLink): string {
-  if (!link.color) return '#67e8f9';
-  const value = link.color.replace('#', '');
+function flowColor(color: string): string {
+  const value = color.replace('#', '');
   if (!/^[0-9a-fA-F]{6}$/.test(value)) return '#67e8f9';
   const [red, green, blue] = [0, 2, 4].map((offset) => parseInt(value.slice(offset, offset + 2), 16));
   const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
-  return mixHex(link.color, luminance > 0.6 ? -0.45 : 0.6);
+  return mixHex(color, luminance > 0.6 ? -0.5 : 0.72);
+}
+
+/**
+ * Splits a Leaflet [lat, lng] route into its two halves at the halfway point,
+ * so each end of a span can be drawn in the colour of its own core.
+ */
+function splitRouteHalf(coords: [number, number][]): {
+  near: [number, number][];
+  far: [number, number][];
+} {
+  if (coords.length < 2) return { near: coords, far: coords };
+  const segmentLengths: number[] = [];
+  let total = 0;
+  for (let index = 1; index < coords.length; index += 1) {
+    const length = haversineMeters(
+      coords[index - 1][0],
+      coords[index - 1][1],
+      coords[index][0],
+      coords[index][1],
+    );
+    segmentLengths.push(length);
+    total += length;
+  }
+  if (total === 0) return { near: coords, far: coords };
+
+  let remaining = total / 2;
+  for (let index = 0; index < segmentLengths.length; index += 1) {
+    if (remaining <= segmentLengths[index]) {
+      const ratio = segmentLengths[index] === 0 ? 0 : remaining / segmentLengths[index];
+      const [lat1, lng1] = coords[index];
+      const [lat2, lng2] = coords[index + 1];
+      const middle: [number, number] = [
+        lat1 + (lat2 - lat1) * ratio,
+        lng1 + (lng2 - lng1) * ratio,
+      ];
+      return {
+        near: [...coords.slice(0, index + 1), middle],
+        far: [middle, ...coords.slice(index + 1)],
+      };
+    }
+    remaining -= segmentLengths[index];
+  }
+  return { near: coords, far: coords };
 }
 
 function escapeHtml(value: string): string {
@@ -349,7 +386,6 @@ function buildMarkerContent(tj: Tj): string {
     ${isCut ? '<span class="tj-marker__pulse"></span>' : ''}
     <span class="tj-marker__pin">
       ${TJ_ICON}
-      <span class="tj-marker__ring"></span>
       ${isCut ? '<span class="tj-marker__cut-badge">!</span>' : isPon ? '<span class="tj-marker__cut-badge" style="background:#f59e0b;color:#000;font-size:6px;">⚡</span>' : ''}
     </span>
     <span class="tj-marker__chip">${escapeHtml(tj.code)}${isPon ? ' · PON' : ''}</span>
@@ -415,9 +451,14 @@ interface LinkLayerSet {
   link: FibreLink;
   view: number;
   styleKey: string;
+  /** The half nearest the from device, drawn in that end's core colour. */
   glow: L.Polyline;
   line: L.Polyline;
   flow: L.Polyline;
+  /** The half nearest the to device, drawn in that end's core colour. */
+  farGlow: L.Polyline;
+  farLine: L.Polyline;
+  farFlow: L.Polyline;
 }
 
 interface LayerGroups {
@@ -671,6 +712,14 @@ export function NetworkMap({
     return () => window.clearTimeout(timer);
   }, [linkPathPreview]);
 
+  // Coordinate picker: a click anywhere reads that point's latitude and longitude
+  // so it can be copied into a device form.
+  const [coordsActive, setCoordsActive] = useState(false);
+  const [pickedCoord, setPickedCoord] = useState<{ lat: number; lng: number } | null>(null);
+  const [coordsCopied, setCoordsCopied] = useState(false);
+  const coordsActiveRef = useRef(false);
+  coordsActiveRef.current = coordsActive;
+
   const [measureMode, setMeasureMode] = useState<MeasureMode>('none');
   const [measureKind, setMeasureKind] = useState<MeasureKind | null>(null);
   const [measurePoints, setMeasurePoints] = useState<LinkPathPoint[]>([]);
@@ -681,7 +730,7 @@ export function NetworkMap({
   const measureLabelRef = useRef<L.Marker[]>([]);
   measureModeRef.current = measureMode;
   measurePointsRef.current = measurePoints;
-  const canDragDevice = canMoveDevices && mode === 'idle' && measureMode === 'none';
+  const canDragDevice = canMoveDevices && mode === 'idle' && measureMode === 'none' && !coordsActive;
 
   const appendMeasurePoint = useCallback((point: { lat: number; lng: number }) => {
     setMeasurePoints((current) => {
@@ -712,6 +761,40 @@ export function NetworkMap({
     setMeasureMode('none');
     setMeasureKind(null);
   }, []);
+
+  const stopCoords = useCallback(() => {
+    setCoordsActive(false);
+    setPickedCoord(null);
+    setCoordsCopied(false);
+  }, []);
+
+  const startCoords = useCallback(() => {
+    measureCursorRef.current = null;
+    setMeasurePoints([]);
+    setMeasureMode('none');
+    setMeasureKind(null);
+    setPickedCoord(null);
+    setCoordsCopied(false);
+    setCoordsActive(true);
+  }, []);
+
+  const copyCoords = useCallback(async () => {
+    if (!pickedCoord) return;
+    try {
+      await navigator.clipboard.writeText(
+        coordinatesText(pickedCoord.lat, pickedCoord.lng),
+      );
+      setCoordsCopied(true);
+    } catch {
+      // Clipboard access can be refused; the coordinates stay on screen.
+    }
+  }, [pickedCoord]);
+
+  useEffect(() => {
+    if (!coordsCopied) return;
+    const timer = window.setTimeout(() => setCoordsCopied(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [coordsCopied]);
 
   const measureDistance = useMemo(() => pathLengthMeters(measurePoints), [measurePoints]);
   const measurePerimeter = useMemo(() => polygonPerimeterMeters(measurePoints), [measurePoints]);
@@ -955,6 +1038,11 @@ export function NetworkMap({
       const native = event.originalEvent as MouseEvent | undefined;
       if (native?.ctrlKey || native?.metaKey) return;
       const point = { lng: event.latlng.lng, lat: event.latlng.lat };
+      if (coordsActiveRef.current) {
+        setPickedCoord(point);
+        setCoordsCopied(false);
+        return;
+      }
       if (measureModeRef.current !== 'none') {
         appendMeasureRef.current(point);
         return;
@@ -1149,6 +1237,10 @@ export function NetworkMap({
         map.getContainer().style.cursor = 'grabbing';
         return;
       }
+      if (coordsActiveRef.current) {
+        map.getContainer().style.cursor = 'crosshair';
+        return;
+      }
       if (measureModeRef.current !== 'none') {
         map.getContainer().style.cursor = 'crosshair';
         measureCursorRef.current = { lng: event.latlng.lng, lat: event.latlng.lat };
@@ -1228,6 +1320,9 @@ export function NetworkMap({
         set.glow.remove();
         set.line.remove();
         set.flow.remove();
+        set.farGlow.remove();
+        set.farLine.remove();
+        set.farFlow.remove();
       });
       linkSetsRef.current.clear();
       groupsRef.current = null;
@@ -1337,37 +1432,63 @@ export function NetworkMap({
     const zoom = map.getZoom();
     const lanes = linkParallelLanes(viewLinks);
     const wanted = new Set<string>();
+    const devices = { tjs, olts, onus };
+    const glowWidth = zoomWidth(zoom, [[4, 5], [10, 8], [15, 11]]);
+    const lineWidth = zoomWidth(zoom, [[4, 1.2], [10, 2], [15, 3]]);
+    const cutLineWidth = zoomWidth(zoom, [[4, 1.4], [10, 2.2], [15, 3.2]]);
+    const flowWidth = zoomWidth(zoom, [[6, 0.7], [12, 1.5]]);
+    const cutGlow = dark ? '#fb7185' : '#e11d48';
+    const cutLine = dark ? '#fb7185' : '#dc2626';
 
     viewLinks.forEach((link) => {
       wanted.add(link.id);
       const coords = linkRouteWithLane(map, link, lanes);
-      const baseColor = linkBaseColor(link, dark);
-      const styleKey = `${link.status}|${link.color ?? ''}|${dark}|${Math.round(zoom * 4)}`;
+      const { near, far } = splitRouteHalf(coords);
+      const isCut = link.status === 'cut';
+      const colors = linkColors(link, devices);
+      // Each half takes the colour of the core patched at the end it reaches, so
+      // a TJ–ONU drop shows the joint's core and the ONU's strand at once.
+      const nearColor = isCut ? cutLine : colors.from;
+      const farColor = isCut ? cutLine : colors.to;
+      const styleKey = `${link.status}|${nearColor}|${farColor}|${dark}|${Math.round(zoom * 4)}`;
 
       let set = linkSetsRef.current.get(link.id);
       if (!set) {
-        const mk = (parent: L.FeatureGroup, weight: number, extra: L.PolylineOptions = {}) =>
-          L.polyline(coords, {
-            interactive: false,
-            weight,
-            ...extra,
-          }).addTo(parent);
+        const mk = (
+          parent: L.FeatureGroup,
+          points: [number, number][],
+          weight: number,
+          extra: L.PolylineOptions,
+        ) => L.polyline(points, { interactive: false, weight, ...extra }).addTo(parent);
 
         set = {
           link,
           view: zoomVersion,
           styleKey: '',
-          glow: mk(groups.glow, zoomWidth(zoom, [[4, 5], [10, 8], [15, 11]]), {
-            color: link.status === 'cut' ? (dark ? '#fb7185' : '#e11d48') : baseColor,
+          glow: mk(groups.glow, near, glowWidth, {
+            color: isCut ? cutGlow : nearColor,
             opacity: dark ? 0.35 : 0.18,
           }),
-          line: mk(groups.lines, zoomWidth(zoom, [[4, 1.2], [10, 2], [15, 3]]), {
-            color: baseColor,
+          line: mk(groups.lines, near, isCut ? cutLineWidth : lineWidth, {
+            color: nearColor,
             opacity: 0.95,
           }),
-          flow: mk(groups.flow, zoomWidth(zoom, [[6, 0.7], [12, 1.5]]), {
-            color: linkFlowColor(link),
-            opacity: link.status === 'active' ? 0.85 : 0,
+          flow: mk(groups.flow, near, flowWidth, {
+            color: flowColor(nearColor),
+            opacity: isCut ? 0 : 0.85,
+            dashArray: '1 4',
+          }),
+          farGlow: mk(groups.glow, far, glowWidth, {
+            color: isCut ? cutGlow : farColor,
+            opacity: dark ? 0.35 : 0.18,
+          }),
+          farLine: mk(groups.lines, far, isCut ? cutLineWidth : lineWidth, {
+            color: farColor,
+            opacity: 0.95,
+          }),
+          farFlow: mk(groups.flow, far, flowWidth, {
+            color: flowColor(farColor),
+            opacity: isCut ? 0 : 0.85,
             dashArray: '1 4',
           }),
         };
@@ -1377,32 +1498,49 @@ export function NetworkMap({
         // drag only repaints the spans that actually moved.
         const needsCoords = set.link !== link || set.view !== zoomVersion;
         if (needsCoords) {
-          set.glow.setLatLngs(coords);
-          set.line.setLatLngs(coords);
-          set.flow.setLatLngs(coords);
+          set.glow.setLatLngs(near);
+          set.line.setLatLngs(near);
+          set.flow.setLatLngs(near);
+          set.farGlow.setLatLngs(far);
+          set.farLine.setLatLngs(far);
+          set.farFlow.setLatLngs(far);
           set.link = link;
           set.view = zoomVersion;
         }
         if (set.styleKey !== styleKey) {
           set.styleKey = styleKey;
-          const isCut = link.status === 'cut';
+          const weight = isCut ? cutLineWidth : lineWidth;
           set.glow.setStyle({
-            color: isCut ? (dark ? '#fb7185' : '#e11d48') : baseColor,
+            color: isCut ? cutGlow : nearColor,
             opacity: dark ? 0.35 : 0.18,
-            weight: zoomWidth(zoom, [[4, 5], [10, 8], [15, 11]]),
+            weight: glowWidth,
           });
           set.line.setStyle({
-            color: isCut ? (dark ? '#fb7185' : '#dc2626') : (link.color ?? '#000000'),
+            color: nearColor,
             opacity: 0.95,
-            weight: isCut
-              ? zoomWidth(zoom, [[4, 1.4], [10, 2.2], [15, 3.2]])
-              : zoomWidth(zoom, [[4, 1.2], [10, 2], [15, 3]]),
+            weight,
             dashArray: isCut ? '3 2' : undefined,
           });
           set.flow.setStyle({
-            color: linkFlowColor(link),
-            opacity: link.status === 'active' ? 0.85 : 0,
-            weight: zoomWidth(zoom, [[6, 0.7], [12, 1.5]]),
+            color: flowColor(nearColor),
+            opacity: isCut ? 0 : 0.85,
+            weight: flowWidth,
+          });
+          set.farGlow.setStyle({
+            color: isCut ? cutGlow : farColor,
+            opacity: dark ? 0.35 : 0.18,
+            weight: glowWidth,
+          });
+          set.farLine.setStyle({
+            color: farColor,
+            opacity: 0.95,
+            weight,
+            dashArray: isCut ? '3 2' : undefined,
+          });
+          set.farFlow.setStyle({
+            color: flowColor(farColor),
+            opacity: isCut ? 0 : 0.85,
+            weight: flowWidth,
           });
         }
       }
@@ -1413,6 +1551,9 @@ export function NetworkMap({
         set.glow.remove();
         set.line.remove();
         set.flow.remove();
+        set.farGlow.remove();
+        set.farLine.remove();
+        set.farFlow.remove();
         linkSetsRef.current.delete(id);
       }
     });
@@ -1433,7 +1574,7 @@ export function NetworkMap({
       }).addTo(groups.selected);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewLinks, selectedLinkId, ready, zoomVersion, resolvedTheme]);
+  }, [viewLinks, selectedLinkId, ready, zoomVersion, resolvedTheme, tjs, olts, onus]);
 
   // Route highlight and final-approach line.
   useEffect(() => {
@@ -1694,6 +1835,23 @@ export function NetworkMap({
     }
   }, [measurePoints, measureKind, measureMode, ready, resolvedTheme]);
 
+  // Keep the coordinate the picker read pinned on the map.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !pickedCoord) return;
+    const marker = L.circleMarker([pickedCoord.lat, pickedCoord.lng], {
+      radius: 7,
+      color: '#6366f1',
+      weight: 2.5,
+      fillColor: '#6366f1',
+      fillOpacity: 0.3,
+      interactive: false,
+    }).addTo(map);
+    return () => {
+      marker.remove();
+    };
+  }, [pickedCoord, ready]);
+
   // Starting another map tool ends any measurement in progress.
   useEffect(() => {
     if (mode === 'idle') return;
@@ -1701,19 +1859,22 @@ export function NetworkMap({
     setMeasureMode('none');
     setMeasureKind(null);
     setMeasurePoints([]);
+    setCoordsActive(false);
+    setPickedCoord(null);
   }, [mode]);
 
   // Escape finishes the current measurement (its result stays on the map).
   useEffect(() => {
-    if (measureMode === 'none') return;
+    if (measureMode === 'none' && !coordsActive) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       measureCursorRef.current = null;
       setMeasureMode('none');
+      setCoordsActive(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [measureMode]);
+  }, [measureMode, coordsActive]);
 
   // Double-click finishes the route or measurement instead of zooming.
   useEffect(() => {
@@ -2301,10 +2462,11 @@ export function NetworkMap({
       mode === 'draw-link' ||
       mode === 'route' ||
       mode === 'select' ||
+      coordsActive ||
       measureMode !== 'none'
         ? 'crosshair'
         : '';
-  }, [mode, measureMode, ready]);
+  }, [mode, measureMode, coordsActive, ready]);
 
   // Google Maps style location search pin marker
   useEffect(() => {
@@ -2359,7 +2521,7 @@ export function NetworkMap({
               ? `<div class="location-pin-card__subtitle">${escapeHtml(pinnedLocation.subtitle)}</div>`
               : ''
           }
-          <div class="location-pin-card__coords">${pinnedLocation.lat.toFixed(5)}° N, ${pinnedLocation.lng.toFixed(5)}° E</div>
+          <div class="location-pin-card__coords">${coordinateText(pinnedLocation.lat)}° N, ${coordinateText(pinnedLocation.lng)}° E</div>
           <div class="location-pin-card__actions">
             <button type="button" class="location-pin-card__btn-add location-pin-card__btn-add-tj">
               + Add TJ Here
@@ -2554,7 +2716,7 @@ export function NetworkMap({
       ) : null}
       {ready && mode !== 'draw-link' && mode !== 'connect' ? (
         <MeasurePanel
-          mode={measureMode}
+          mode={coordsActive ? 'coords' : measureMode}
           kind={measureKind}
           points={measurePoints.length}
           distanceM={measureDistance}
@@ -2562,7 +2724,11 @@ export function NetworkMap({
           perimeterM={measurePerimeter}
           onStart={startMeasure}
           onUndo={undoMeasure}
-          onClear={clearMeasure}
+          onClear={coordsActive ? stopCoords : clearMeasure}
+          coords={pickedCoord}
+          coordsCopied={coordsCopied}
+          onStartCoords={startCoords}
+          onCopyCoords={copyCoords}
         />
       ) : null}
       {selectionBox ? (

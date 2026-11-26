@@ -1,4 +1,5 @@
 import type { FibreLink, Olt, Onu, Tj } from '@/lib/types';
+import { coordinatesText } from '@/lib/utils';
 
 export interface SearchResultItem {
   id: string;
@@ -582,7 +583,7 @@ function searchByCoordinate(
   const { tjs, olts, onus, links } = devices;
   const results: SearchResultItem[] = [];
 
-  const coordLabel = (lat: number, lng: number) => `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  const coordLabel = (lat: number, lng: number) => coordinatesText(lat, lng);
 
   if (coordinate) {
     const { lat, lng } = coordinate;
@@ -705,7 +706,7 @@ function searchByCoordinate(
     const coordItem: SearchResultItem = {
       id: `coord-${lat.toFixed(5)}-${lng.toFixed(5)}`,
       type: 'place',
-      title: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+      title: coordinatesText(lat, lng),
       subtitle: exactItems.length > 0
         ? 'Exact searched coordinates (fly to point & drop pin)'
         : 'Fly to exact coordinates & drop pin',

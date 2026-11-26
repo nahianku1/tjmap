@@ -76,7 +76,7 @@ import {
 } from '@/lib/core-power';
 import { SubAreaDialog } from '@/components/directory/sub-area-dialog';
 import { TjFrontPanel } from '@/components/tj/tj-front-panel';
-import { cn } from '@/lib/utils';
+import { cn, coordinateText } from '@/lib/utils';
 import {
   displayCoreLabel,
   splitterLegBase,
@@ -380,23 +380,11 @@ function AttachedUserFibres({
                   >
                     <div className="flex items-start gap-2 min-w-0 flex-1">
                       {/* Edit Core Color with Picker */}
-                      <label
-                        className="relative size-6 shrink-0 cursor-pointer rounded-lg border border-white/80 shadow-sm transition hover:scale-105 active:scale-95 dark:border-white/30"
+                      <span
+                        className="size-6 shrink-0 rounded-lg border border-white/80 shadow-sm dark:border-white/30"
                         style={{ backgroundColor: uCore.color }}
-                        title={`Click to edit colour for ${uCore.label}`}
-                      >
-                        <input
-                          type="color"
-                          value={uCore.color}
-                          onChange={(e) =>
-                            onUpdateCore(uf.id, uCore.coreIndex, {
-                              color: e.target.value,
-                            })
-                          }
-                          className="absolute inset-0 size-full cursor-pointer opacity-0"
-                          aria-label={`Colour for ${uCore.label}`}
-                        />
-                      </label>
+                        title={`Core colour for ${uCore.label}`}
+                      />
 
                       <div className="flex flex-col min-w-0 gap-0.5">
                         <input
@@ -670,8 +658,8 @@ export function TjFormDialog({
         tjType,
         address: initial.address ?? '',
         fibreId: initial.fibreId ?? '',
-        lat: initial.lat.toFixed(6),
-        lng: initial.lng.toFixed(6),
+        lat: coordinateText(initial.lat),
+        lng: coordinateText(initial.lng),
         notes: initial.notes ?? '',
         cores: splitterEnabled ? splitterFeedCores(feeds, baseCores) : baseCores,
         outputCores,
@@ -705,8 +693,8 @@ export function TjFormDialog({
         ...EMPTY_FORM,
         tjType,
         isCut: tjType === 'cut',
-        lat: draftPoint ? draftPoint.lat.toFixed(6) : '',
-        lng: draftPoint ? draftPoint.lng.toFixed(6) : '',
+        lat: draftPoint ? coordinateText(draftPoint.lat) : '',
+        lng: draftPoint ? coordinateText(draftPoint.lng) : '',
         address: draftAddress || '',
         name: draftAddress ? draftAddress.split(',')[0] : '',
         fibreId: prefillFibreId || '',
@@ -2285,20 +2273,11 @@ export function TjFormDialog({
                     {/* Output Core Top Bar */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                        <label
-                          className="relative size-7 shrink-0 cursor-pointer rounded-lg border border-white/70 shadow-inner transition hover:scale-105 dark:border-white/20"
+                        <span
+                          className="size-7 shrink-0 rounded-lg border border-white/70 shadow-inner dark:border-white/20"
                           style={{ backgroundColor: core.color }}
                           title="Output core colour"
-                        >
-                          <input
-                            type="color"
-                            value={core.color}
-                            onChange={(e) =>
-                              handleUpdateOutputCore(coreIndex, { color: e.target.value })
-                            }
-                            className="absolute inset-0 size-full cursor-pointer opacity-0"
-                          />
-                        </label>
+                        />
 
                         <input
                           value={displayCoreLabel(core.label, coreIndex + 1)}
@@ -2516,24 +2495,11 @@ export function TjFormDialog({
                                       )}
                                     >
                                       <div className="flex items-start gap-2 min-w-0 flex-1">
-                                        {/* Edit Core Color with Picker */}
-                                        <label
-                                          className="relative size-6 shrink-0 cursor-pointer rounded-lg border border-white/80 shadow-sm transition hover:scale-105 active:scale-95 dark:border-white/30"
+                                        <span
+                                          className="size-6 shrink-0 rounded-lg border border-white/80 shadow-sm dark:border-white/30"
                                           style={{ backgroundColor: uCore.color }}
-                                          title={`Click to edit colour for ${uCore.label}`}
-                                        >
-                                          <input
-                                            type="color"
-                                            value={uCore.color}
-                                            onChange={(e) =>
-                                              handleUpdateUserCore(uf.id, uCore.coreIndex, {
-                                                color: e.target.value,
-                                              })
-                                            }
-                                            className="absolute inset-0 size-full cursor-pointer opacity-0"
-                                            aria-label={`Colour for ${uCore.label}`}
-                                          />
-                                        </label>
+                                          title={`Core colour for ${uCore.label}`}
+                                        />
 
                                         <div className="flex flex-col min-w-0 gap-0.5">
                                           <input
@@ -2968,23 +2934,11 @@ export function TjFormDialog({
                             {/* Output Core Top Bar */}
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                                <label
-                                  className="relative size-7 shrink-0 cursor-pointer rounded-lg border border-white/70 shadow-inner transition hover:scale-105 dark:border-white/20"
+                                <span
+                                  className="size-7 shrink-0 rounded-lg border border-white/70 shadow-inner dark:border-white/20"
                                   style={{ backgroundColor: out.color }}
                                   title="Output core colour"
-                                >
-                                  <input
-                                    type="color"
-                                    value={out.color}
-                                    onChange={(e) =>
-                                      updateExtraOutput(index, outIndex, {
-                                        color: e.target.value,
-                                      })
-                                    }
-                                    className="absolute inset-0 size-full cursor-pointer opacity-0"
-                                    aria-label={`Splitter ${ordinal} output ${outIndex + 1} colour`}
-                                  />
-                                </label>
+                                />
 
                                 <input
                                   value={displayCoreLabel(out.label, outIndex + 1)}
@@ -3247,7 +3201,7 @@ export function TjFormDialog({
                       </p>
                     ) : null}
                   </div>
-                  <span className="text-[10px] text-muted-foreground">Edit name & color, then join</span>
+                  <span className="text-[10px] text-muted-foreground">Edit name, then join</span>
                 </div>
                 {form.cores.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-border px-3 py-3 text-center text-[11px] text-muted-foreground">
@@ -3270,19 +3224,11 @@ export function TjFormDialog({
                                 : 'border-white/60 bg-white/60 dark:border-white/10 dark:bg-white/[0.03]',
                           )}
                         >
-                          <label
-                            className="relative size-8 shrink-0 cursor-pointer rounded-lg border border-white/70 shadow-inner transition hover:scale-105 dark:border-white/20"
+                          <span
+                            className="size-8 shrink-0 rounded-lg border border-white/70 shadow-inner dark:border-white/20"
                             style={{ backgroundColor: core.color }}
                             title="Core colour"
-                          >
-                            <input
-                              type="color"
-                              value={core.color}
-                              onChange={(e) => handleCoresChange(form.cores.map((c, i) => (i === index ? { ...c, color: e.target.value } : c)))}
-                              className="absolute inset-0 size-full cursor-pointer opacity-0"
-                              aria-label={`Colour for ${core.label || `core ${index + 1}`}`}
-                            />
-                          </label>
+                          />
                           <Input
                             value={displayCoreLabel(core.label, index + 1)}
                             onChange={(e) => handleCoresChange(form.cores.map((c, i) => (i === index ? { ...c, label: e.target.value } : c)))}
