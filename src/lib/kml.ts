@@ -359,6 +359,7 @@ function toOlt(device: KmlDevice): Olt {
     id: device.id,
     code: device.label.slice(0, MAX_CODE),
     name: device.label.slice(0, MAX_NAME),
+    brand: null,
     ponPort: null,
     uplinkPort: null,
     ponPorts: [],

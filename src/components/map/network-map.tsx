@@ -132,6 +132,10 @@ interface NetworkMapProps {
   selectedDeviceIds?: Set<string>;
   onToggleSelectDevice?: (device: { kind: DeviceKind; id: string }) => void;
   onSelectDevicesInBox?: (devices: Array<{ kind: DeviceKind; id: string }>, append?: boolean) => void;
+  /** Right-clicked device; `x`/`y` are client pixels for placing the menu. */
+  onContextMenuDevice?: (menu: { kind: DeviceKind; id: string; x: number; y: number }) => void;
+  /** Right-clicked cable, resolved with the same hit-test as a left click. */
+  onContextMenuLink?: (menu: { id: string; x: number; y: number }) => void;
 }
 
 const TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -521,6 +525,8 @@ export function NetworkMap({
   selectedDeviceIds,
   onToggleSelectDevice,
   onSelectDevicesInBox,
+  onContextMenuDevice,
+  onContextMenuLink,
 }: NetworkMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -828,6 +834,8 @@ export function NetworkMap({
     onToggleSelectDevice,
     onSelectDevicesInBox,
     onCtrlSelectDevice,
+    onContextMenuDevice,
+    onContextMenuLink,
   });
   const drawCallbacks = useRef({ onDrawPoint, onMoveDrawPoint, onFinishDraw });
   drawCallbacks.current = { onDrawPoint, onMoveDrawPoint, onFinishDraw };
@@ -846,6 +854,8 @@ export function NetworkMap({
     onToggleSelectDevice,
     onSelectDevicesInBox,
     onCtrlSelectDevice,
+    onContextMenuDevice,
+    onContextMenuLink,
   };
   routeOverlayRef.current = routeOverlay;
 
@@ -948,7 +958,9 @@ export function NetworkMap({
       center: savedView ? ([savedView.lat, savedView.lng] as L.LatLngExpression) : ([23.75, 90.28] as L.LatLngExpression),
       zoom: savedView?.zoom ?? 6.3,
       minZoom: 5,
-      maxZoom: 20,
+      // Deeper than OSM's native z19 so small premises and individual joints
+      // can be separated; the imagery is overzoomed past z19.
+      maxZoom: 22,
       maxBounds: MAX_BOUNDS,
       zoomSnap: 0.25,
       zoomDelta: 0.5,
@@ -964,7 +976,7 @@ export function NetworkMap({
       // OSM tiles only exist to z19; maxNativeZoom caps requests there while
       // Leaflet keeps overzooming the imagery instead of blanking the map.
       maxNativeZoom: 19,
-      maxZoom: 20,
+      maxZoom: 22,
       attribution: TILE_ATTRIBUTION,
     }).addTo(map);
 
@@ -1076,6 +1088,20 @@ export function NetworkMap({
       callbacks.current.onBackgroundClick();
     });
 
+    // Right-click a cable opens its menu at the pointer. Device markers stop
+    // their own contextmenu events, so this only ever resolves links.
+    map.on('contextmenu', (event) => {
+      if (!callbacks.current.onContextMenuLink) return;
+      const hit = nearestLinkAtPoint(map, event.containerPoint, zoomVersionRef.current);
+      if (!hit) return;
+      event.originalEvent.preventDefault();
+      callbacks.current.onContextMenuLink({
+        id: hit.id,
+        x: event.originalEvent.clientX,
+        y: event.originalEvent.clientY,
+      });
+    });
+
     map.on('dblclick', () => {
       if (measureModeRef.current !== 'none') {
         measureCursorRef.current = null;
@@ -1088,6 +1114,8 @@ export function NetworkMap({
     // Grab a cable route and slide its drawn waypoints with the pointer. The
     // device endpoints stay fixed, so the span and its length change live.
     map.on('mousedown', (event) => {
+      // Only a left press grabs a cable; a right press opens its menu instead.
+      if (event.originalEvent.button !== 0) return;
       if (modeRef.current !== 'idle' || measureModeRef.current !== 'none') return;
       if (!canMoveRef.current) return;
       // Don't steal the press from a device marker being dragged.
@@ -1139,6 +1167,8 @@ export function NetworkMap({
     let boxSelectMoved = false;
 
     const handleBoxSelectMouseDown = (event: L.LeafletMouseEvent) => {
+      // A right press opens a device or cable menu, never a marquee.
+      if (event.originalEvent.button !== 0) return;
       const isSelectMode = modeRef.current === 'select';
       const isShift = event.originalEvent.shiftKey;
       if (!isSelectMode && !isShift) return;
@@ -1413,6 +1443,8 @@ export function NetworkMap({
     ];
     let frame = 0;
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (groups.flow.getLayers().length === 0) return;
       frame = (frame + 1) % dashFrames.length;
       groups.flow.eachLayer((layer) => {
         const path = layer as L.Polyline;
@@ -1421,6 +1453,11 @@ export function NetworkMap({
     }, 160);
     return () => window.clearInterval(interval);
   }, [ready]);
+
+  // Drop cached screen-space projections whenever link geometry updates.
+  useEffect(() => {
+    projCacheRef.current.clear();
+  }, [links]);
 
   // Keep fibre data in sync with server state and live drag positions.
   useEffect(() => {
@@ -1940,13 +1977,26 @@ export function NetworkMap({
           callbacks.current.onSelectTj(tj.id);
         });
 
-        // macOS reports Ctrl+click as a context menu rather than a click, so the
-        // same copy selection is taken from there too.
+        // Right-click opens the device menu here; ctrl/⌘-click stays the copy
+        // gesture, since macOS reports it as a context menu rather than a click.
         element.addEventListener('contextmenu', (event) => {
-          if (!event.ctrlKey) return;
+          // A real right-click (button 2) always opens the menu; only macOS's
+          // ctrl+click, reported as button 0, keeps the copy gesture.
+          if ((event.ctrlKey || event.metaKey) && event.button !== 2) {
+            event.preventDefault();
+            event.stopPropagation();
+            callbacks.current.onCtrlSelectDevice?.({ kind: 'tj', id: tj.id });
+            return;
+          }
+          if (!callbacks.current.onContextMenuDevice) return;
           event.preventDefault();
           event.stopPropagation();
-          callbacks.current.onCtrlSelectDevice?.({ kind: 'tj', id: tj.id });
+          callbacks.current.onContextMenuDevice({
+            kind: 'tj',
+            id: tj.id,
+            x: event.clientX,
+            y: event.clientY,
+          });
         });
 
         const created = makeMarker(map, tj.lat, tj.lng, element, 'center', canDragDevice);
@@ -2072,12 +2122,25 @@ export function NetworkMap({
           callbacks.current.onSelectOlt(olt.id);
         });
 
-        // macOS reports Ctrl+click as a context menu rather than a click.
+        // Right-click opens the cabinet menu; ctrl/⌘-click still copies.
         element.addEventListener('contextmenu', (event) => {
-          if (!event.ctrlKey) return;
+          // A real right-click (button 2) always opens the menu; only macOS's
+          // ctrl+click, reported as button 0, keeps the copy gesture.
+          if ((event.ctrlKey || event.metaKey) && event.button !== 2) {
+            event.preventDefault();
+            event.stopPropagation();
+            callbacks.current.onCtrlSelectDevice?.({ kind: 'olt', id: olt.id });
+            return;
+          }
+          if (!callbacks.current.onContextMenuDevice) return;
           event.preventDefault();
           event.stopPropagation();
-          callbacks.current.onCtrlSelectDevice?.({ kind: 'olt', id: olt.id });
+          callbacks.current.onContextMenuDevice({
+            kind: 'olt',
+            id: olt.id,
+            x: event.clientX,
+            y: event.clientY,
+          });
         });
 
         const created = makeMarker(map, olt.lat, olt.lng, element, 'center', canDragDevice);
@@ -2199,12 +2262,25 @@ export function NetworkMap({
           callbacks.current.onSelectOnu?.(onu.id);
         });
 
-        // macOS reports Ctrl+click as a context menu rather than a click.
+        // Right-click opens the ONU menu; ctrl/⌘-click still copies.
         element.addEventListener('contextmenu', (event) => {
-          if (!event.ctrlKey) return;
+          // A real right-click (button 2) always opens the menu; only macOS's
+          // ctrl+click, reported as button 0, keeps the copy gesture.
+          if ((event.ctrlKey || event.metaKey) && event.button !== 2) {
+            event.preventDefault();
+            event.stopPropagation();
+            callbacks.current.onCtrlSelectDevice?.({ kind: 'onu', id: onu.id });
+            return;
+          }
+          if (!callbacks.current.onContextMenuDevice) return;
           event.preventDefault();
           event.stopPropagation();
-          callbacks.current.onCtrlSelectDevice?.({ kind: 'onu', id: onu.id });
+          callbacks.current.onContextMenuDevice({
+            kind: 'onu',
+            id: onu.id,
+            x: event.clientX,
+            y: event.clientY,
+          });
         });
 
         const created = makeMarker(map, onu.lat, onu.lng, element, 'center', canDragDevice);
@@ -2283,7 +2359,6 @@ export function NetworkMap({
       }
     });
 
-    const visible = map.getZoom() >= 8.6;
     const lanes = linkParallelLanes(viewLinks);
     viewLinks.forEach((link) => {
       const movedWithDrag = Boolean(
@@ -2297,6 +2372,14 @@ export function NetworkMap({
           linkPathPreview?.id === link.id,
       );
 
+      const [midLng, midLat] = routeMidpoint(
+        link.fromLat,
+        link.fromLng,
+        link.toLat,
+        link.toLng,
+        link.path,
+      );
+
       let entry = labelRef.current.get(link.id);
       if (!entry) {
         const element = document.createElement('button');
@@ -2307,23 +2390,15 @@ export function NetworkMap({
           event.stopPropagation();
           callbacks.current.onSelectLink(link.id);
         });
-        entry = makeMarker(
-          map,
-          routeMidpoint(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path)[1],
-          routeMidpoint(link.fromLat, link.fromLng, link.toLat, link.toLng, link.path)[0],
-          element,
-          'center',
-        );
+        entry = makeMarker(map, midLat, midLng, element, 'center');
+        // The chip must win over the spans and any device pin it lands on.
+        entry.marker.setZIndexOffset(30);
         labelRef.current.set(link.id, entry);
       }
 
-      const [midLat, midLng] = routeMidpoint(
-        link.fromLat,
-        link.fromLng,
-        link.toLat,
-        link.toLng,
-        link.path,
-      );
+      // A label marker can outlive a hot reload or a map re-init, so it is
+      // re-attached and shown again on every pass.
+      if (!map.hasLayer(entry.marker)) entry.marker.addTo(map);
       entry.marker.setLatLng([midLat, midLng]);
       // Keep the label beside its own line when several share one device pair,
       // and slide it along the route so the fibre IDs do not stack.
@@ -2336,7 +2411,7 @@ export function NetworkMap({
         const length = Math.hypot(dx, dy) || 1;
         const ux = dx / length;
         const uy = dy / length;
-        entry.wrap.style.transform = `translate(calc(-50% + ${(-uy * lane.offset + ux * lane.stagger).toFixed(1)}px), calc(-50% + ${(ux * lane.offset + uy * lane.stagger).toFixed(1)}px))`;
+        entry.wrap.style.transform = `translate(calc(-50% + ${(uy * lane.offset + ux * lane.stagger).toFixed(1)}px), calc(-50% + ${(-ux * lane.offset + uy * lane.stagger).toFixed(1)}px))`;
       } else {
         entry.wrap.style.transform = '';
       }
@@ -2345,20 +2420,10 @@ export function NetworkMap({
       element.textContent = movedWithDrag
         ? `${link.fibreId} · ${formatDistance(link.lengthM)}`
         : link.fibreId;
-      element.style.display = visible ? '' : 'none';
+      element.style.display = '';
+      element.style.visibility = '';
+      element.style.opacity = '';
     });
-
-    const applyZoomVisibility = () => {
-      const show = map.getZoom() >= 8.6;
-      labelRef.current.forEach((entry) => {
-        entry.el.style.display = show ? '' : 'none';
-      });
-    };
-    map.on('zoom', applyZoomVisibility);
-
-    return () => {
-      map.off('zoom', applyZoomVisibility);
-    };
   }, [viewLinks, ready, dragging, linkPathPreview, zoomVersion]);
 
   // Google-Maps-style bend editing for the selected link: drag a solid handle to

@@ -113,6 +113,7 @@ export function copyOltInput(
     name: placement.name,
     code: placement.code,
     oltType: olt.oltType,
+    brand: olt.brand ?? null,
     ponPort: olt.ponPort ?? undefined,
     uplinkPort: olt.uplinkPort ?? undefined,
     ponPorts: (olt.ponPorts ?? []).map((port) => ({

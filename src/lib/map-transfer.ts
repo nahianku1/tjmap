@@ -317,14 +317,20 @@ export async function importMapTransfer(
       .filter((olt) => !replacing || !currentOltIds.has(olt.id))
       .map((olt) => olt.name.trim().toLowerCase()),
   );
-  // Fibre IDs are unique across every link on the network; in replace mode the
-  // links being deleted free their IDs for reuse.
+  // Fibre IDs only clash inside one area/sub-area pair, so links filed
+  // elsewhere can carry the same ID. In replace mode the links being deleted
+  // free their IDs for reuse.
   const currentLinkIds = new Set((current.links ?? []).map((link) => link.id));
   const survivingLinks = (existing.links ?? current.links ?? []).filter(
     (link) => !replacing || !currentLinkIds.has(link.id),
   );
   const usedFibreIds = new Set(
     survivingLinks
+      .filter(
+        (link) =>
+          (link.areaId ?? null) === (targetAreaId ?? null) &&
+          (link.subAreaId ?? null) === targetSubAreaId,
+      )
       .map((link) => link.fibreId.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -435,6 +441,8 @@ export async function importMapTransfer(
     const created = await api.createOlt({
       name,
       code,
+      oltType: olt.oltType,
+      brand: olt.brand ?? null,
       ponPort: olt.ponPort ?? undefined,
       uplinkPort: olt.uplinkPort ?? undefined,
       ponPorts: olt.ponPorts?.map((port) => ({
@@ -558,6 +566,7 @@ export async function importMapTransfer(
       fromCoreLabel: link.fromCoreLabel ?? null,
       toCoreLabel: link.toCoreLabel ?? null,
       coreCount: link.coreCount ?? link.cores?.length ?? 0,
+      tubeSizes: link.tubeSizes ?? [],
       status: link.status ?? 'active',
       subAreaId: await resolveSubArea(link.subAreaId, link.subAreaName),
       notes: link.notes ?? undefined,

@@ -2,7 +2,7 @@
 
 import { cn } from '@/lib/utils';
 import type { DeviceKind, FibreLink } from '@/lib/types';
-import { displayCoreLabel, tiaCoreLabel } from '@/lib/fibre-cores';
+import { displayCoreLabel, plainColourLabel, tiaCoreLabel } from '@/lib/fibre-cores';
 import { CoreDot } from './core-dot';
 
 /** A core/port of the current device and the device patched to its far end. */
@@ -80,7 +80,14 @@ export function CorePatchLine({
   localName?: string;
   patch: CorePatch;
 }) {
-  const strandName = tiaCoreLabel(patch.coreIndex);
+  // The strand's own name carries the tube it sits in (tubes can hold different
+  // numbers of cores), so prefer it over the flat 12-core numbering.
+  const strandLabel = patch.link.cores.find(
+    (core) => Number(core.index) === patch.coreIndex,
+  )?.label;
+  const strandName = strandLabel
+    ? plainColourLabel(displayCoreLabel(strandLabel, patch.coreIndex))
+    : tiaCoreLabel(patch.coreIndex);
   const localDisplay = localName ?? displayCoreLabel(localCore);
   return (
     <div

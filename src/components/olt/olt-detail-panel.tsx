@@ -89,6 +89,11 @@ export function OltDetailPanel({
                 <span className="rounded-md bg-teal-500/15 px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-teal-700 dark:text-teal-300">
                   {olt.oltType ? `${olt.oltType.replace('_', '-')} OLT` : 'OLT'}
                 </span>
+                {olt.brand ? (
+                  <span className="rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-0.5 text-[9.5px] font-semibold tracking-wide text-indigo-700 dark:text-indigo-300">
+                    {olt.brand}
+                  </span>
+                ) : null}
               </div>
               <SheetTitle className="font-display text-[17px]">{olt.name}</SheetTitle>
               <SheetDescription>

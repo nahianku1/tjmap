@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -79,11 +79,15 @@ import { TjFrontPanel } from '@/components/tj/tj-front-panel';
 import { cn, coordinateText } from '@/lib/utils';
 import {
   displayCoreLabel,
+  plainColourLabel,
+  resolveTubeSizes,
   splitterLegBase,
   splitterLegLabel,
   tiaCoreColor,
   tiaCoreLabel,
   tiaCoreName,
+  tubeColor,
+  tubeName,
 } from '@/lib/fibre-cores';
 
 interface TjFormDialogProps {
@@ -104,6 +108,48 @@ interface TjFormDialogProps {
   onLinksChanged?: () => void | Promise<void>;
   onSaved: (tj: Tj, mode: 'create' | 'update') => void;
 }
+
+// ─── TJ auto-generation helpers ─────────────────────────────────────────────
+
+function tjCodePrefixFromNames(areaName: string, subAreaName: string): string {
+  const areaChars = areaName
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 3);
+  const subChars = subAreaName
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 3);
+  if (areaChars && subChars) return `${areaChars}_${subChars}`;
+  return areaChars || subChars || 'TJ';
+}
+
+function nextAutoTjCode(areaName: string, subAreaName: string, existingTjs: Tj[]): string {
+  const prefix = tjCodePrefixFromNames(areaName, subAreaName);
+  const taken = new Set(existingTjs.map((tj) => tj.code.trim().toLowerCase()));
+  let n = 1;
+  while (taken.has(`tj-${prefix.toLowerCase()}-${n}`)) n += 1;
+  return `TJ-${prefix}-${n}`;
+}
+
+function nextAutoTjName(areaName: string, subAreaName: string, existingTjs: Tj[]): string {
+  const combined = [areaName, subAreaName].filter(Boolean).join(' ').trim();
+  if (!combined) return '';
+  const base = `${combined} TJ`.slice(0, 80);
+  const taken = new Set(existingTjs.map((tj) => (tj.name ?? '').trim().toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 2;
+  for (;;) {
+    const suffix = ` ${n}`;
+    const candidate = `${base.slice(0, Math.max(2, 80 - suffix.length))}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+    n += 1;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 const RATIO_SELECT_ITEMS: { value: SplitRatio; label: string }[] = [
   { value: '1:2', label: '1:2 PLC (~3.6 dB loss)' },
@@ -446,6 +492,68 @@ function AttachedUserFibres({
   );
 }
 
+/**
+ * One strand of a fibre cut: its TIA colour, its name and the Join toggle that
+ * splices it. Shared by the flat strand list and by every tube of a multi-tube
+ * cable, so both stay identical apart from their placement.
+ */
+function CutCoreRow({
+  core,
+  index,
+  displayName,
+  isJoined,
+  onRename,
+  onToggle,
+}: {
+  core: Core;
+  index: number;
+  displayName: string;
+  isJoined: boolean;
+  onRename: (label: string) => void;
+  onToggle: () => void;
+}) {
+  const status = core.status ?? 'free';
+  return (
+    <div
+      className={cn(
+        'flex items-center gap-2 rounded-xl border p-2',
+        isJoined
+          ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
+          : status === 'damaged'
+            ? 'border-rose-500/35 bg-rose-500/[0.05]'
+            : 'border-white/60 bg-white/60 dark:border-white/10 dark:bg-white/[0.03]',
+      )}
+    >
+      <span
+        className="size-8 shrink-0 rounded-lg border border-white/70 shadow-inner dark:border-white/20"
+        style={{ backgroundColor: core.color }}
+        title="Core colour"
+      />
+      <Input
+        value={displayName}
+        onChange={(event) => onRename(event.target.value)}
+        placeholder={tiaCoreLabel(index + 1)}
+        className="h-8 min-w-0 flex-1 text-[12px]"
+        aria-label={`Core ${displayName} name`}
+      />
+      <button
+        type="button"
+        onClick={onToggle}
+        className={cn(
+          'inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[10.5px] font-semibold transition',
+          isJoined
+            ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300'
+            : 'border border-sky-500/30 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300',
+        )}
+        title={isJoined ? 'Mark as not joined' : 'Join/splice this core'}
+      >
+        <Link2 className="size-3" />
+        {isJoined ? 'Joined' : 'Join core'}
+      </button>
+    </div>
+  );
+}
+
 /** An additional splitter in the same joint: one feed core, one ratio, many outputs. */
 interface ExtraSplitter {
   id: string;
@@ -552,6 +660,15 @@ export function TjFormDialog({
   const [coreMoves, setCoreMoves] = useState<
     { scope: number; fromLabel: string; toLabel: string }[]
   >([]);
+  // Auto-generation manual-override flags: when true the user has typed their
+  // own value and the auto-generator stops overwriting the field.
+  const [codeManual, setCodeManual] = useState(false);
+  const [nameManual, setNameManual] = useState(false);
+  const [addressManual, setAddressManual] = useState(false);
+  const [addressLoading, setAddressLoading] = useState(false);
+  // Keep a stable ref of the TJ list for uniqueness checks without causing
+  // unnecessary effect re-runs (the array reference changes on every render).
+  const tjsRef = { current: tjs };
 
   // Closing through Cancel, the X, the overlay or Escape discards the draft so
   // the next open rebuilds the form from the joint (or an empty one).
@@ -564,6 +681,9 @@ export function TjFormDialog({
     setSubAreaFormOpen(false);
     setCoreChange(null);
     setCoreMoves([]);
+    setCodeManual(false);
+    setNameManual(false);
+    setAddressManual(false);
   }, [open]);
 
   useEffect(() => {
@@ -597,6 +717,11 @@ export function TjFormDialog({
     setCoreChange(null);
     setCoreMoves([]);
     if (initial) {
+      // Editing an existing TJ — lock all auto-generated fields so we don't
+      // overwrite the operator's saved values.
+      setCodeManual(true);
+      setNameManual(true);
+      setAddressManual(true);
       const tjType = initial.tjType ?? (initial.isCut ? 'cut' : 'box');
       const splitterEnabled = initial.splitter?.enabled ?? false;
       const baseCores =
@@ -685,6 +810,11 @@ export function TjFormDialog({
         subAreaId: initial.subAreaId ?? 'none',
       });
     } else {
+      // Creating a new TJ — allow auto-generation unless the map already
+      // supplied a draft address (in that case address is considered "set").
+      setCodeManual(false);
+      setNameManual(false);
+      setAddressManual(Boolean(draftAddress));
       const tjType: TjType = createTjType === 'cut' ? 'cut' : 'box';
       const prefill = prefillCores && prefillCores.length > 0 ? prefillCores : null;
       const damaged = prefill ? prefill.filter((c) => (c.status ?? 'damaged') === 'damaged').length : (tjType === 'cut' ? 12 : 0);
@@ -698,7 +828,14 @@ export function TjFormDialog({
         address: draftAddress || '',
         name: draftAddress ? draftAddress.split(',')[0] : '',
         fibreId: prefillFibreId || '',
-        cores: prefill ? inputCoresForFeeds(prefill, [prefill[0].label]) : EMPTY_FORM.cores,
+        // A cut keeps the cable's own strands (and their damaged/joined state)
+        // as seeded, so the tube layout and the core counters stay in step.
+        cores:
+          prefill && tjType === 'cut'
+            ? prefill.map((core) => ({ ...core, count: 1 }))
+            : prefill
+              ? inputCoresForFeeds(prefill, [prefill[0].label])
+              : EMPTY_FORM.cores,
         damagedCores: String(damaged),
         restoredCores: String(restored),
         areaId: defaultAreaId ?? 'none',
@@ -713,9 +850,179 @@ export function TjFormDialog({
 
   const areaSubAreas = subAreas.filter((subArea) => subArea.areaId === form.areaId);
   const activeArea = areas.find((area) => area.id === form.areaId) ?? null;
+
+  /**
+   * Tubes behind a fibre cut. A multi-tube cable is spliced tube by tube — every
+   * tube carries its own Blue, Orange … strands — so the joint list follows the
+   * cable's construction instead of one flat run of repeating colours. A
+   * single-tube (standard core) cable keeps the flat list it always had.
+   */
+  const cutCable = useMemo(() => {
+    const fibreId = form.fibreId.trim().toLowerCase();
+    if (!fibreId) return null;
+    const sameId = links.filter(
+      (link) => (link.fibreId ?? '').trim().toLowerCase() === fibreId,
+    );
+    // A cut cable of this fibre ID is the one being repaired; after an exact
+    // strand count, that wins. A size change on the joint must not drop the
+    // layout, so any cable with the ID is still used.
+    const count = form.cores.length;
+    const hasCount = (link: FibreLink) => (link.cores?.length || link.coreCount || 0) === count;
+    const isCut = (link: FibreLink) => link.status === 'cut';
+    return (
+      sameId.find((link) => isCut(link) && hasCount(link)) ??
+      sameId.find(hasCount) ??
+      sameId.find(isCut) ??
+      sameId[0] ??
+      null
+    );
+  }, [form.cores.length, form.fibreId, links]);
+
+  /** Strand count of the cable behind this cut, 0 when the fibre ID is unknown. */
+  const cutCableCoreCount = cutCable ? cutCable.cores?.length || cutCable.coreCount || 0 : 0;
+
+  const cutTubeGroups = useMemo(() => {
+    const count = form.cores.length;
+    if (count === 0) return [];
+
+    let sizes: number[] = [];
+    if (cutCable) {
+      sizes = resolveTubeSizes(cutCable.tubeSizes, count);
+    } else {
+      // No cable on this map carries that fibre ID — fall back to tube-prefixed
+      // strand names (T1-1 …), which already say which tube each core sits in.
+      const tubes = form.cores.map((core) => {
+        const match = /^T(\d+)-/i.exec((core.label ?? '').trim());
+        return match ? Number(match[1]) : 0;
+      });
+      if (tubes.every((tube) => tube > 0)) {
+        const maxTube = Math.max(...tubes);
+        sizes = Array.from(
+          { length: maxTube },
+          (_, index) => tubes.filter((tube) => tube === index + 1).length,
+        );
+      }
+    }
+
+    if (sizes.length <= 1) return [];
+    const groups: { tube: number; size: number; strands: { core: Core; index: number }[] }[] = [];
+    let start = 0;
+    sizes.forEach((size, tubeIndex) => {
+      if (start >= count) return;
+      const end = Math.min(count, start + size);
+      groups.push({
+        tube: tubeIndex + 1,
+        size: end - start,
+        strands: form.cores
+          .slice(start, end)
+          .map((core, offset) => ({ core, index: start + offset })),
+      });
+      start = end;
+    });
+    return groups.length > 1 ? groups : [];
+  }, [cutCable, form.cores]);
+
+  /** Seeds the cut's strand list from the cable its fibre ID names. */
+  function loadCutCoresFromCable() {
+    if (!cutCable) return;
+    const cores = (
+      cutCable.cores?.length
+        ? cutCable.cores
+        : Array.from({ length: cutCable.coreCount || 0 }, (_, index) => ({
+            label: tiaCoreLabel(index + 1),
+            color: tiaCoreColor(index + 1),
+          }))
+    ).map((core, index) => ({
+      label: core.label || tiaCoreLabel(index + 1),
+      color: core.color || tiaCoreColor(index + 1),
+      count: 1,
+      status: 'damaged' as const,
+    }));
+    if (cores.length === 0) return;
+    patch({ cores, damagedCores: String(cores.length), restoredCores: '0' });
+  }
+
+  /** Joins or un-joins one strand, keeping the cut's counters in step. */
+  function toggleCutCore(index: number) {
+    const current = form.cores[index];
+    if (!current) return;
+    const joined = current.status === 'spliced' || current.status === 'in_use';
+    const nextCores = form.cores.map((core, position) =>
+      position === index
+        ? { ...core, status: (joined ? 'damaged' : 'spliced') as CoreStatus }
+        : core,
+    );
+    const restored = nextCores.filter(
+      (core) => core.status === 'spliced' || core.status === 'in_use',
+    ).length;
+    const damaged = nextCores.filter((core) => core.status === 'damaged').length;
+    patch({
+      cores: nextCores,
+      restoredCores: String(restored),
+      damagedCores: String(damaged),
+      repairStatus:
+        restored >= nextCores.length && nextCores.length > 0
+          ? 'restored'
+          : restored > 0
+            ? 'splicing_in_progress'
+            : form.repairStatus,
+    });
+  }
+
+  function renameCutCore(index: number, label: string) {
+    handleCoresChange(
+      form.cores.map((core, position) => (position === index ? { ...core, label } : core)),
+    );
+  }
   const subAreaValue = areaSubAreas.some((subArea) => subArea.id === form.subAreaId)
     ? form.subAreaId
     : 'none';
+  const activeSubArea = areaSubAreas.find((sa) => sa.id === subAreaValue) ?? null;
+  const areaShort = activeArea?.name?.trim() || '';
+  const subAreaShort = activeSubArea?.name?.trim() || '';
+
+  // Auto-generate TJ code and site name when area / sub-area changes (new TJs only).
+  useEffect(() => {
+    if (!open || initial) return;
+    if (!areaShort && !subAreaShort) return;
+    if (!codeManual) {
+      const nextCode = nextAutoTjCode(areaShort, subAreaShort, tjsRef.current);
+      patch({ code: nextCode });
+    }
+    if (!nameManual) {
+      const nextName = nextAutoTjName(areaShort, subAreaShort, tjsRef.current);
+      patch({ name: nextName });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initial, areaShort, subAreaShort, codeManual, nameManual]);
+
+  // Reverse-geocode address from lat/lng (debounced 1.5 s, new TJs only).
+  useEffect(() => {
+    if (!open || initial || addressManual) return;
+    const lat = Number(form.lat);
+    const lng = Number(form.lng);
+    if (!form.lat || !form.lng || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    setAddressLoading(true);
+    const timer = setTimeout(() => {
+      fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&accept-language=en`,
+        { headers: { 'User-Agent': 'isp-tj-monitoring/1.0' } },
+      )
+        .then((res) => res.json())
+        .then((data: { display_name?: string }) => {
+          if (data.display_name) patch({ address: data.display_name });
+        })
+        .catch(() => {/* silently ignore geocoding errors */})
+        .finally(() => setAddressLoading(false));
+    }, 1500);
+
+    return () => {
+      clearTimeout(timer);
+      setAddressLoading(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.lat, form.lng, open, initial, addressManual]);
 
   // Feed power is no longer entered per core. It is read from the upstream device
   // (OLT PON port or upstream splitter leg) through the link patched to the feed core.
@@ -834,6 +1141,11 @@ export function TjFormDialog({
 
       toast.success(`Splitter enabled: input core ${feedLabel} is ready for its link.`);
     } else {
+      // Creating a new TJ — allow auto-generation unless the map already
+      // supplied a draft address (in that case address is considered "set").
+      setCodeManual(false);
+      setNameManual(false);
+      setAddressManual(Boolean(draftAddress));
       // The removed splitter takes its feed with it; the other splitters keep
       // theirs. With no splitter left the joint is a plain joint again.
       const activeLabel = form.inputCoreLabel;
@@ -891,6 +1203,11 @@ export function TjFormDialog({
       } else if (feedCore.status === 'damaged') {
         err = `Splitter feeding core "${feedDisplayName(feedCore.label)}" is marked as cut/damaged. Splitters require an intact free core.`;
       } else {
+      // Creating a new TJ — allow auto-generation unless the map already
+      // supplied a draft address (in that case address is considered "set").
+      setCodeManual(false);
+      setNameManual(false);
+      setAddressManual(Boolean(draftAddress));
         err = null;
       }
     }
@@ -1079,6 +1396,11 @@ export function TjFormDialog({
         });
         newCores = [...existing, ...additional];
       } else {
+      // Creating a new TJ — allow auto-generation unless the map already
+      // supplied a draft address (in that case address is considered "set").
+      setCodeManual(false);
+      setNameManual(false);
+      setAddressManual(Boolean(draftAddress));
         newCores = existing.slice(0, clamped);
       }
       return {
@@ -1802,9 +2124,13 @@ export function TjFormDialog({
               <Input
                 id="tj-code"
                 required
-                placeholder="TJ-DHK-009"
+                placeholder="TJ-GUL_NIR-1"
                 value={form.code}
-                onChange={(event) => patch({ code: event.target.value.toUpperCase() })}
+                onChange={(event) => {
+                  const val = event.target.value.toUpperCase();
+                  patch({ code: val });
+                  setCodeManual(val.trim().length > 0);
+                }}
                 className="font-mono text-[12px] tracking-wide"
               />
             </div>
@@ -1812,18 +2138,38 @@ export function TjFormDialog({
               <Label htmlFor="tj-name">Site name / description</Label>
               <Input
                 id="tj-name"
-                placeholder="Gulshan 2 distribution box"
+                placeholder="Gulshan Nirala TJ"
                 value={form.name}
-                onChange={(event) => patch({ name: event.target.value })}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  patch({ name: val });
+                  setNameManual(val.trim().length > 0);
+                }}
               />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="tj-address">Address / landmark</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="tj-address">Address / landmark</Label>
+                {addressLoading ? (
+                  <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                    <Loader2 className="size-3 animate-spin" />
+                    Looking up address…
+                  </span>
+                ) : !addressManual && form.address ? (
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                    Auto from coordinates
+                  </span>
+                ) : null}
+              </div>
               <Input
                 id="tj-address"
                 placeholder="Road 113, Gulshan 2, Dhaka 1212"
                 value={form.address}
-                onChange={(event) => patch({ address: event.target.value })}
+                onChange={(event) => {
+                  patch({ address: event.target.value });
+                  setAddressManual(event.target.value.trim().length > 0);
+                }}
+                className={addressLoading ? 'text-muted-foreground' : ''}
               />
             </div>
           </section>
@@ -3198,77 +3544,103 @@ export function TjFormDialog({
                     {form.fibreId ? (
                       <p className="mt-0.5 text-[10px] text-muted-foreground">
                         Fibre: <span className="font-mono font-semibold text-foreground">{form.fibreId}</span>
+                        {cutTubeGroups.length > 0
+                          ? ` · ${cutTubeGroups.length} tubes · ${form.cores.length} cores`
+                          : ''}
                       </p>
                     ) : null}
                   </div>
-                  <span className="text-[10px] text-muted-foreground">Edit name, then join</span>
+                  {cutCable && cutCableCoreCount > 0 && cutCableCoreCount !== form.cores.length ? (
+                    <Button
+                      type="button"
+                      variant="subtle"
+                      size="sm"
+                      className="h-7 shrink-0 px-2 text-[10.5px]"
+                      onClick={loadCutCoresFromCable}
+                      title="Replace this joint's strands with the cable's own cores"
+                    >
+                      <Cable className="size-3" />
+                      Reload {cutCableCoreCount} cores
+                    </Button>
+                  ) : (
+                    <span className="text-[10px] text-muted-foreground">
+                      {cutTubeGroups.length > 0 ? 'Tube by tube, then join' : 'Edit name, then join'}
+                    </span>
+                  )}
                 </div>
                 {form.cores.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-border px-3 py-3 text-center text-[11px] text-muted-foreground">
-                    No cores for this fibre.
-                  </p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {form.cores.map((core, index) => {
-                      const status = core.status ?? 'free';
-                      const isJoined = status === 'spliced' || status === 'in_use';
+                  <div className="space-y-1.5 rounded-lg border border-dashed border-border px-3 py-3 text-center">
+                    <p className="text-[11px] text-muted-foreground">No cores for this fibre.</p>
+                    {cutCable ? (
+                      <Button
+                        type="button"
+                        variant="subtle"
+                        size="sm"
+                        className="h-7 px-2 text-[10.5px]"
+                        onClick={loadCutCoresFromCable}
+                      >
+                        <Plus className="size-3" />
+                        Load {cutCableCoreCount} cores from this cable
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : cutTubeGroups.length > 0 ? (
+                  <div className="space-y-2">
+                    {cutTubeGroups.map((group) => {
+                      const joined = group.strands.filter(
+                        ({ core }) => core.status === 'spliced' || core.status === 'in_use',
+                      ).length;
+                      const cut = group.strands.filter(
+                        ({ core }) => (core.status ?? 'free') === 'damaged',
+                      ).length;
                       return (
                         <div
-                          key={`${core.label}-${index}`}
-                          className={cn(
-                            'flex items-center gap-2 rounded-xl border p-2',
-                            isJoined
-                              ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
-                              : status === 'damaged'
-                                ? 'border-rose-500/35 bg-rose-500/[0.05]'
-                                : 'border-white/60 bg-white/60 dark:border-white/10 dark:bg-white/[0.03]',
-                          )}
+                          key={`cut-tube-${group.tube}`}
+                          className="space-y-1.5 rounded-xl border border-rose-500/15 bg-white/40 p-1.5 dark:border-white/10 dark:bg-white/[0.02]"
                         >
-                          <span
-                            className="size-8 shrink-0 rounded-lg border border-white/70 shadow-inner dark:border-white/20"
-                            style={{ backgroundColor: core.color }}
-                            title="Core colour"
-                          />
-                          <Input
-                            value={displayCoreLabel(core.label, index + 1)}
-                            onChange={(e) => handleCoresChange(form.cores.map((c, i) => (i === index ? { ...c, label: e.target.value } : c)))}
-                            placeholder={tiaCoreLabel(index + 1)}
-                            className="h-8 min-w-0 flex-1 text-[12px]"
-                            aria-label={`Core ${displayCoreLabel(core.label, index + 1)} name`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextStatus: CoreStatus = isJoined ? 'damaged' : 'spliced';
-                              const nextCores = form.cores.map((c, i) => (i === index ? { ...c, status: nextStatus } : c));
-                              const restored = nextCores.filter((c) => c.status === 'spliced' || c.status === 'in_use').length;
-                              const damaged = nextCores.filter((c) => c.status === 'damaged').length;
-                              patch({
-                                cores: nextCores,
-                                restoredCores: String(restored),
-                                damagedCores: String(damaged),
-                                repairStatus:
-                                  restored >= nextCores.length && nextCores.length > 0
-                                    ? 'restored'
-                                    : restored > 0
-                                      ? 'splicing_in_progress'
-                                      : form.repairStatus,
-                              });
-                            }}
-                            className={cn(
-                              'inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[10.5px] font-semibold transition',
-                              isJoined
-                                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300'
-                                : 'border border-sky-500/30 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300',
-                            )}
-                            title={isJoined ? 'Mark as not joined' : 'Join/splice this core'}
-                          >
-                            <Link2 className="size-3" />
-                            {isJoined ? 'Joined' : 'Join core'}
-                          </button>
+                          <div className="flex items-center gap-2 px-0.5">
+                            <span
+                              className="size-3 shrink-0 rounded-full border border-white/70 shadow-inner dark:border-white/20"
+                              style={{ backgroundColor: tubeColor(group.tube) }}
+                              title={`Tube ${group.tube} · TIA ${tubeName(group.tube)}`}
+                            />
+                            <p className="text-[9.5px] font-semibold uppercase tracking-[0.12em]">
+                              Tube {group.tube} · {tubeName(group.tube)}
+                            </p>
+                            <span className="font-mono text-[9px] text-muted-foreground">
+                              {group.size} cores · {joined} joined
+                              {cut > 0 ? ` · ${cut} cut` : ''}
+                            </span>
+                            <span className="h-px flex-1 bg-border/60" />
+                          </div>
+                          {group.strands.map(({ core, index }) => (
+                            <CutCoreRow
+                              key={`${core.label}-${index}`}
+                              core={core}
+                              index={index}
+                              displayName={plainColourLabel(displayCoreLabel(core.label, index + 1))}
+                              isJoined={core.status === 'spliced' || core.status === 'in_use'}
+                              onRename={(label) => renameCutCore(index, label)}
+                              onToggle={() => toggleCutCore(index)}
+                            />
+                          ))}
                         </div>
                       );
                     })}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {form.cores.map((core, index) => (
+                      <CutCoreRow
+                        key={`${core.label}-${index}`}
+                        core={core}
+                        index={index}
+                        displayName={displayCoreLabel(core.label, index + 1)}
+                        isJoined={core.status === 'spliced' || core.status === 'in_use'}
+                        onRename={(label) => renameCutCore(index, label)}
+                        onToggle={() => toggleCutCore(index)}
+                      />
+                    ))}
                   </div>
                 )}
               </div>

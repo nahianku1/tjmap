@@ -180,10 +180,12 @@ export function findShortestRoute(
   while (cursor !== startKey) {
     const step = parent.get(cursor);
     if (!step) return null;
-    keys.unshift(step.prev);
+    keys.push(step.prev);
     cursor = step.prev;
   }
+  keys.reverse();
 
+  const tjById = new Map(tjs.map((item) => [item.id, item]));
   const routeNodes = keys.map((key) => nodeByKey.get(key)!);
   const hops: RouteHop[] = [];
   let cableLossDb = 0;
@@ -199,7 +201,7 @@ export function findShortestRoute(
     const fromNode = routeNodes[index];
     let splitter = 0;
     if (fromNode.kind === 'tj') {
-      const tj = tjs.find((item) => item.id === fromNode.id);
+      const tj = tjById.get(fromNode.id);
       if (tj) splitter = splitterLossAt(tj, link);
     }
     cableLossDb += span.totalLossDb;

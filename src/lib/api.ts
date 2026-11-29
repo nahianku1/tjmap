@@ -61,6 +61,7 @@ function messageFromPayload(payload: unknown, fallback: string): string {
 
 async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
+  headers.set('X-Requested-With', 'XMLHttpRequest');
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

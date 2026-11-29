@@ -101,23 +101,57 @@ function endpointKey(link: FibreLink, side: 'from' | 'to'): NodeKey | null {
   return null;
 }
 
-function nodeInfo(
-  key: NodeKey,
+interface PowerNetworkIndex {
+  adjacency: Map<NodeKey, { link: FibreLink; other: NodeKey }[]>;
+  tjById: Map<string, Tj>;
+  oltById: Map<string, Olt>;
+  onuById: Map<string, Onu>;
+}
+
+function createPowerNetworkIndex(
   tjs: Tj[],
   olts: Olt[],
   onus: Onu[],
+  links: FibreLink[],
+): PowerNetworkIndex {
+  const adjacency = new Map<NodeKey, { link: FibreLink; other: NodeKey }[]>();
+  const push = (from: NodeKey, to: NodeKey, link: FibreLink) => {
+    const list = adjacency.get(from);
+    if (list) list.push({ link, other: to });
+    else adjacency.set(from, [{ link, other: to }]);
+  };
+
+  for (const link of links) {
+    const from = endpointKey(link, 'from');
+    const to = endpointKey(link, 'to');
+    if (!from || !to || from === to) continue;
+    push(from, to, link);
+    push(to, from, link);
+  }
+
+  return {
+    adjacency,
+    tjById: new Map(tjs.map((item) => [item.id, item])),
+    oltById: new Map(olts.map((item) => [item.id, item])),
+    onuById: new Map(onus.map((item) => [item.id, item])),
+  };
+}
+
+function nodeInfo(
+  key: NodeKey,
+  index: PowerNetworkIndex,
 ): { kind: DeviceKind; id: string; code: string; name: string | null } | null {
   const [kind, id] = key.split(':');
   if (!id) return null;
   if (kind === 'onu') {
-    const onu = onus.find((item) => item.id === id);
+    const onu = index.onuById.get(id);
     return onu ? { kind: 'onu', id, code: onu.username, name: onu.fibreId } : null;
   }
   if (kind === 'olt') {
-    const olt = olts.find((item) => item.id === id);
+    const olt = index.oltById.get(id);
     return olt ? { kind: 'olt', id, code: olt.code, name: olt.name } : null;
   }
-  const tj = tjs.find((item) => item.id === id);
+  const tj = index.tjById.get(id);
   return tj ? { kind: 'tj', id, code: tj.code, name: tj.name } : null;
 }
 
@@ -152,32 +186,17 @@ function linkLocalCores(link: FibreLink, deviceId: string): string[] {
 /** Shortest physical route from the ONU back to an OLT, ignoring link health. */
 function findOnuRoute(
   onu: Onu,
-  links: FibreLink[],
+  adjacency: Map<NodeKey, { link: FibreLink; other: NodeKey }[]>,
 ): { nodes: NodeKey[]; linksDesc: FibreLink[] } | null {
   const startKey: NodeKey = `onu:${onu.id}`;
-  const adjacency = new Map<NodeKey, { link: FibreLink; other: NodeKey }[]>();
-
-  const push = (from: NodeKey, to: NodeKey, link: FibreLink) => {
-    const list = adjacency.get(from) ?? [];
-    list.push({ link, other: to });
-    adjacency.set(from, list);
-  };
-
-  for (const link of links) {
-    const from = endpointKey(link, 'from');
-    const to = endpointKey(link, 'to');
-    if (!from || !to || from === to) continue;
-    push(from, to, link);
-    push(to, from, link);
-  }
-
   const queue: NodeKey[] = [startKey];
   const visited = new Set<NodeKey>([startKey]);
   const parent = new Map<NodeKey, { prev: NodeKey; link: FibreLink }>();
   let oltKey: NodeKey | null = null;
+  let head = 0;
 
-  while (queue.length > 0 && !oltKey) {
-    const current = queue.shift()!;
+  while (head < queue.length && !oltKey) {
+    const current = queue[head++];
     for (const edge of adjacency.get(current) ?? []) {
       if (visited.has(edge.other)) continue;
       // Another subscriber ONU is a leaf, never a transit node.
@@ -243,24 +262,15 @@ function splitterOnRoute(
   return { splitter, feedCore, fed };
 }
 
-/**
- * Walks the graph from an ONU back to its serving OLT and accumulates every loss a
- * downstream signal meets: fibre attenuation over each span, fusion splices and
- * connectors on each span, and the insertion loss of each splitter the route passes
- * through. The shortest route wins, which is the physical tree path in practice.
- */
-export function computeOnuPowerBudget(
+function computeOnuPowerBudgetWithIndex(
   onu: Onu,
-  tjs: Tj[],
-  olts: Olt[],
-  links: FibreLink[],
-  onus: Onu[] = [onu],
+  net: PowerNetworkIndex,
 ): PowerBudget | null {
-  const path = findOnuRoute(onu, links);
+  const path = findOnuRoute(onu, net.adjacency);
   if (!path) return null;
   const { nodes, linksDesc } = path;
 
-  const olt = olts.find((item) => item.id === nodes[0]?.split(':')[1]);
+  const olt = net.oltById.get(nodes[0]?.split(':')[1] ?? '');
   if (!olt) return null;
 
   const firstSpan = linksDesc[0];
@@ -298,14 +308,14 @@ export function computeOnuPowerBudget(
     const localCore = (atFrom ? row.fromCoreLabel : row.toCoreLabel) ?? null;
     let fault: string | null = null;
     if (kind === 'tj') {
-      const tj = tjs.find((item) => item.id === id);
+      const tj = net.tjById.get(id);
       const core = tj?.cores?.find((item) => item.label === localCore);
       if (core?.status === 'damaged') fault = `${tj?.code ?? 'TJ'} ${localCore ?? 'core'} damaged`;
     } else if (kind === 'onu') {
-      const onu = onus.find((item) => item.id === id);
-      const core = onu?.cores?.find((item) => item.label === localCore);
+      const targetOnu = net.onuById.get(id);
+      const core = targetOnu?.cores?.find((item) => item.label === localCore);
       if (core?.status === 'damaged') {
-        fault = `${onu?.username ?? 'ONU'} ${localCore ?? 'core'} damaged`;
+        fault = `${targetOnu?.username ?? 'ONU'} ${localCore ?? 'core'} damaged`;
       }
     }
     return {
@@ -321,8 +331,8 @@ export function computeOnuPowerBudget(
     const toKey = nodes[index + 1];
     const strand = strandFor(fromKey, link);
     if (strand.fault) coreFaults.push(`${link.fibreId} · ${strand.fault}`);
-    const fromCode = (fromKey ? nodeInfo(fromKey, tjs, olts, onus)?.code : null) ?? link.fromCode;
-    const toCode = (toKey ? nodeInfo(toKey, tjs, olts, onus)?.code : null) ?? link.toCode;
+    const fromCode = (fromKey ? nodeInfo(fromKey, net)?.code : null) ?? link.fromCode;
+    const toCode = (toKey ? nodeInfo(toKey, net)?.code : null) ?? link.toCode;
     const lengthM = link.lengthM ?? null;
     const attenuationDbPerKm = link.attenuationDbPerKm ?? DEFAULT_ATTENUATION_DB_PER_KM;
     const spliceCount = link.spliceCount ?? 2;
@@ -351,7 +361,7 @@ export function computeOnuPowerBudget(
   for (let index = 1; index < nodes.length - 1; index += 1) {
     const key = nodes[index];
     if (!key || !key.startsWith('tj:')) continue;
-    const tj = tjs.find((item) => item.id === key.split(':')[1]);
+    const tj = net.tjById.get(key.split(':')[1] ?? '');
     if (!tj) continue;
     // A joint may carry several splitters; only the one the route leaves through
     // is in this path.
@@ -397,7 +407,7 @@ export function computeOnuPowerBudget(
 
   const route: PowerBudget['route'] = [];
   for (const key of nodes) {
-    const info = nodeInfo(key, tjs, olts, onus);
+    const info = nodeInfo(key, net);
     if (info) route.push(info);
   }
 
@@ -428,6 +438,22 @@ export function computeOnuPowerBudget(
     hasCut: linksDesc.some((link) => link.status === 'cut'),
     coreFaults,
   };
+}
+
+/**
+ * Walks the graph from an ONU back to its serving OLT and accumulates every loss a
+ * downstream signal meets: fibre attenuation over each span, fusion splices and
+ * connectors on each span, and the insertion loss of each splitter the route passes
+ * through. The shortest route wins, which is the physical tree path in practice.
+ */
+export function computeOnuPowerBudget(
+  onu: Onu,
+  tjs: Tj[],
+  olts: Olt[],
+  links: FibreLink[],
+  onus: Onu[] = [onu],
+): PowerBudget | null {
+  return computeOnuPowerBudgetWithIndex(onu, createPowerNetworkIndex(tjs, olts, onus, links));
 }
 
 export type OnuChainStatus = 'ok' | 'cut' | 'unfed' | 'open';
@@ -473,7 +499,8 @@ export function diagnoseOnuChain(
   links: FibreLink[],
   onus: Onu[] = [onu],
 ): OnuChainDiagnosis {
-  const route = findOnuRoute(onu, links);
+  const net = createPowerNetworkIndex(tjs, olts, onus, links);
+  const route = findOnuRoute(onu, net.adjacency);
 
   if (!route) {
     const directSpans: OnuChainSpan[] = links
@@ -503,7 +530,7 @@ export function diagnoseOnuChain(
   }
 
   const { nodes, linksDesc } = route;
-  const info = nodes.map((key) => nodeInfo(key, tjs, olts, onus));
+  const info = nodes.map((key) => nodeInfo(key, net));
   const routeNodes = info.filter(
     (item): item is NonNullable<typeof item> => item !== null,
   );
@@ -530,7 +557,7 @@ export function diagnoseOnuChain(
   for (let index = 1; index < nodes.length - 1; index += 1) {
     const key = nodes[index];
     if (!key?.startsWith('tj:')) continue;
-    const tj = tjs.find((item) => item.id === key.split(':')[1]);
+    const tj = net.tjById.get(key.split(':')[1] ?? '');
     if (!tj) continue;
     const found = splitterOnRoute(tj, linksDesc[index - 1], linksDesc[index]);
     if (!found) continue;
@@ -602,8 +629,10 @@ export function computePowerBudgets(
   links: FibreLink[],
 ): Map<string, PowerBudget> {
   const result = new Map<string, PowerBudget>();
+  if (onus.length === 0) return result;
+  const net = createPowerNetworkIndex(tjs, olts, onus, links);
   for (const onu of onus) {
-    const budget = computeOnuPowerBudget(onu, tjs, olts, links, onus);
+    const budget = computeOnuPowerBudgetWithIndex(onu, net);
     if (budget) result.set(onu.id, budget);
   }
   return result;

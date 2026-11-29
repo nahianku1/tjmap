@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Loader2, Plus, TriangleAlert, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, Plus, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Dialog,
@@ -32,12 +32,40 @@ import { ponOnuCapacity, ponPortOccupancy } from '@/lib/pon-capacity';
 import type { Area, FibreLink, Olt, PonPort, SubArea } from '@/lib/types';
 
 const PON_DBM = [3, 5, 7, 9];
-const MAX_PORTS = 64;
+const PON_MAX = 64;
+
+const OLT_BRANDS = [
+  'Huawei',
+  'ZTE',
+  'FiberHome',
+  'Nokia',
+  'BDCOM',
+  'C-Data',
+  'V-SOL',
+  'TP-Link',
+  'D-Link',
+  'Ruijie',
+  'Syrotech',
+  'Netlink',
+  'Raisecom',
+  'Calix',
+  'Adtran',
+  'DASAN (DZS)',
+  'Ubiquiti',
+  'MikroTik',
+  'Cisco',
+  'Juniper',
+  'Tenda',
+  'Opton',
+  'Other',
+] as const;
 
 interface OltDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   olt?: Olt | null;
+  /** Known OLTs on the current map, used as fallback when generating unique names/codes. */
+  olts?: Olt[];
   /** Coordinates picked on the map when placing a new cabinet. */
   draftPoint?: { lat: number; lng: number } | null;
   /** Area to assign when the cabinet is dropped on an area map. */
@@ -48,19 +76,77 @@ interface OltDialogProps {
   onSaved: (olt: Olt, mode: 'create' | 'update') => void;
 }
 
-const PON_PREFIX = 'GPON 0/1/';
+type DraftPonPort = PonPort & { nameManual?: boolean };
 
-/** Next port name: bump the trailing number of the last named port, else start at 1. */
-function nextPortLabel(rows: { label: string }[], prefix: string): string {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const label = rows[index].label.trim();
-    const match = label.match(/^(.*?)(\d+)$/);
-    if (!match) continue;
-    const next = String(Number(match[2]) + 1).padStart(match[2].length, '0');
-    return `${match[1]}${next}`;
-  }
-  return `${prefix}1`;
+function codePrefixFromNames(areaName: string, subAreaName: string): string {
+  const areaChars = areaName
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 3);
+  const subChars = subAreaName
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 3);
+  if (areaChars && subChars) return `${areaChars}_${subChars}`;
+  return areaChars || subChars || 'OLT';
 }
+
+function nextAutoOltCode(areaName: string, subAreaName: string, existingOlts: Olt[]): string {
+  const prefix = codePrefixFromNames(areaName, subAreaName);
+  const taken = new Set(existingOlts.map((item) => item.code.trim().toLowerCase()));
+  let n = 1;
+  while (taken.has(`olt-${prefix.toLowerCase()}-${n}`)) n += 1;
+  return `OLT-${prefix}-${n}`;
+}
+
+function nextAutoOltName(placeName: string, existingOlts: Olt[]): string {
+  const base = `${placeName.trim()} OLT`.slice(0, 80);
+  const taken = new Set(existingOlts.map((item) => item.name.trim().toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 2;
+  for (;;) {
+    const suffix = ` ${n}`;
+    const candidate = `${base.slice(0, Math.max(2, 80 - suffix.length))}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+    n += 1;
+  }
+}
+
+function tokenFromPlace(placeName: string): string {
+  return placeName
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toUpperCase();
+}
+
+function tokenFromBrand(brand: string): string {
+  if (!brand || brand === 'none' || brand === 'Other') return '';
+  return brand
+    .replace(/\s*\([^)]*\)/g, '')
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9]+/g, '')
+    .toUpperCase();
+}
+
+function buildAutoPortName(
+  brand: string,
+  oltType: string,
+  placeName: string,
+  portCount: number,
+  vlanId?: number | null,
+): string {
+  const brandToken = tokenFromBrand(brand);
+  const typeToken = oltType && oltType !== 'none' ? oltType.replace(/_/g, '-').toUpperCase() : '';
+  const placeToken = placeName ? tokenFromPlace(placeName) : '';
+  const portToken = `${portCount}PORT`;
+  const vlanToken = vlanId != null && Number.isFinite(vlanId) ? `VLAN_${vlanId}` : '';
+  return [brandToken, placeToken, typeToken, portToken, vlanToken].filter(Boolean).join('_').slice(0, 60);
+}
+
+const PON_PREFIX = 'GPON 0/1/';
 
 function PortStatusPill({ port, capacity }: { port: PonPort; capacity: number }) {
   const { onus, full } = ponPortOccupancy(port, capacity);
@@ -101,10 +187,12 @@ function PortStatusPill({ port, capacity }: { port: PonPort; capacity: number })
   );
 }
 
-function initialPonRows(olt?: Olt | null): PonPort[] {
-  if (olt?.ponPorts?.length) return olt.ponPorts.map((port) => ({ ...port }));
-  if (olt?.ponPort) return [{ label: olt.ponPort, outputDbm: null }];
-  return [{ label: `${PON_PREFIX}1`, outputDbm: 3 }];
+function initialPonRows(olt?: Olt | null): DraftPonPort[] {
+  if (olt?.ponPorts?.length) {
+    return olt.ponPorts.map((port) => ({ ...port, nameManual: true }));
+  }
+  if (olt?.ponPort) return [{ label: olt.ponPort, outputDbm: null, nameManual: true }];
+  return [{ label: `${PON_PREFIX}1`, outputDbm: 3, name: '', nameManual: false }];
 }
 
 /** Active cable patched into this cabinet; a span on the primary PON port wins. */
@@ -130,6 +218,7 @@ export function OltDialog({
   open,
   onOpenChange,
   olt,
+  olts = [],
   draftPoint,
   defaultAreaId,
   links = [],
@@ -138,8 +227,11 @@ export function OltDialog({
 }: OltDialogProps) {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-  const [oltType, setOltType] = useState('gpon');
-  const [ponRows, setPonRows] = useState<PonPort[]>([]);
+  const [nameManual, setNameManual] = useState(false);
+  const [codeManual, setCodeManual] = useState(false);
+  const [oltType, setOltType] = useState('epon');
+  const [brand, setBrand] = useState('none');
+  const [ponRows, setPonRows] = useState<DraftPonPort[]>([]);
   const [areaId, setAreaId] = useState('none');
   const [subAreaId, setSubAreaId] = useState('none');
   const [lat, setLat] = useState('');
@@ -148,6 +240,9 @@ export function OltDialog({
   const [notes, setNotes] = useState('');
   const [areas, setAreas] = useState<Area[]>([]);
   const [subAreas, setSubAreas] = useState<SubArea[]>([]);
+  const oltsRef = useRef(olts);
+  oltsRef.current = olts;
+  const [knownOlts, setKnownOlts] = useState<Olt[]>(olts);
   const [subAreaFormOpen, setSubAreaFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [portChanging, setPortChanging] = useState<string | null>(null);
@@ -159,7 +254,10 @@ export function OltDialog({
     if (open) return;
     setName('');
     setCode('');
+    setNameManual(false);
+    setCodeManual(false);
     setOltType('gpon');
+    setBrand('none');
     setPonRows([]);
     setAreaId('none');
     setSubAreaId('none');
@@ -178,10 +276,14 @@ export function OltDialog({
     setError(null);
     setName(olt?.name ?? '');
     setCode(olt?.code ?? '');
-    setOltType(olt?.oltType ?? 'gpon');
+    setNameManual(Boolean(olt));
+    setCodeManual(Boolean(olt));
+    setOltType(olt?.oltType ?? 'epon');
+    setBrand(olt?.brand?.trim() || 'none');
     setPonRows(initialPonRows(olt));
     setAreaId(olt?.areaId ?? defaultAreaId ?? 'none');
     setSubAreaId(olt?.subAreaId ?? 'none');
+    setKnownOlts(oltsRef.current);
     setLat(olt?.lat != null ? coordinateText(olt.lat) : draftPoint ? coordinateText(draftPoint.lat) : '');
     setLng(olt?.lng != null ? coordinateText(olt.lng) : draftPoint ? coordinateText(draftPoint.lng) : '');
     setFibreId(olt?.fibreId ?? '');
@@ -204,10 +306,61 @@ export function OltDialog({
       .catch(() => {
         if (!cancelled) setSubAreas([]);
       });
+    if (!olt) {
+      api
+        .olts()
+        .then((list) => {
+          if (!cancelled) setKnownOlts(list);
+        })
+        .catch(() => {
+          if (!cancelled) setKnownOlts(oltsRef.current);
+        });
+    }
     return () => {
       cancelled = true;
     };
   }, [open, olt, draftPoint, defaultAreaId]);
+
+  const areaSubAreas = subAreas.filter((subArea) => subArea.areaId === areaId);
+  const activeArea = areas.find((area) => area.id === areaId) ?? null;
+  const subAreaValue = areaSubAreas.some((subArea) => subArea.id === subAreaId)
+    ? subAreaId
+    : 'none';
+  const activeSubArea = areaSubAreas.find((subArea) => subArea.id === subAreaValue) ?? null;
+  const areaShort = activeArea?.name?.trim() || '';
+  const subAreaShort = activeSubArea?.name?.trim() || '';
+  const placeName =
+    areaShort && subAreaShort
+      ? `${areaShort} ${subAreaShort}`
+      : areaShort || subAreaShort;
+
+  // Keep OLT name, code, and PON port names synced automatically when adding a new
+  // cabinet unless the operator explicitly overrides a field by hand.
+  useEffect(() => {
+    if (!open || olt) return;
+    if (placeName) {
+      if (!nameManual) {
+        const nextName = nextAutoOltName(placeName, knownOlts);
+        setName((current) => (current === nextName ? current : nextName));
+      }
+      if (!codeManual) {
+        const nextCode = nextAutoOltCode(areaShort, subAreaShort, knownOlts);
+        setCode((current) => (current === nextCode ? current : nextCode));
+      }
+    }
+    setPonRows((rows) => {
+      let changed = false;
+      const count = rows.length;
+      const next = rows.map((row) => {
+        if (row.nameManual) return row;
+        const autoName = buildAutoPortName(brand, oltType, placeName, count, row.vlanId);
+        if ((row.name ?? '') === autoName) return row;
+        changed = true;
+        return { ...row, name: autoName };
+      });
+      return changed ? next : rows;
+    });
+  }, [open, olt, placeName, areaShort, subAreaShort, brand, oltType, knownOlts, nameManual, codeManual]);
 
   const autoFibreId = linkedFibreIdOf(olt, links);
   useEffect(() => {
@@ -215,8 +368,17 @@ export function OltDialog({
     setFibreId((current) => (current === autoFibreId ? current : autoFibreId));
   }, [autoFibreId]);
 
-  function updatePon(index: number, patch: Partial<PonPort>) {
-    setPonRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  function updatePon(index: number, patch: Partial<DraftPonPort>) {
+    setPonRows((rows) =>
+      rows.map((row, i) => {
+        if (i !== index) return row;
+        const next = { ...row, ...patch };
+        if (!next.nameManual) {
+          next.name = buildAutoPortName(brand, oltType, placeName, rows.length, next.vlanId);
+        }
+        return next;
+      }),
+    );
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -225,8 +387,16 @@ export function OltDialog({
       setError('Give the OLT a name, e.g. Gulshan Core OLT.');
       return;
     }
-    if (ponRows.some((row) => !row.label.trim())) {
+    if (ponRows.length === 0 || ponRows.some((row) => !row.label.trim())) {
       setError('Name every PON port, or remove the empty row.');
+      return;
+    }
+    if (!olt && ponRows.some((row) => !row.name?.trim())) {
+      setError('Enter a port name for every PON port.');
+      return;
+    }
+    if (!olt && ponRows.some((row) => row.vlanId == null)) {
+      setError('Enter a VLAN ID (1–4094) for every PON port.');
       return;
     }
     const vlanOutOfRange = ponRows.some(
@@ -235,7 +405,11 @@ export function OltDialog({
         (!Number.isInteger(row.vlanId) || row.vlanId < 1 || row.vlanId > 4094),
     );
     if (vlanOutOfRange) {
-      setError('VLAN IDs must be between 1 and 4094, or left blank.');
+      setError(
+        olt
+          ? 'VLAN IDs must be between 1 and 4094, or left blank.'
+          : 'VLAN IDs must be between 1 and 4094.',
+      );
       return;
     }
     if (Boolean(lat.trim()) !== Boolean(lng.trim())) {
@@ -250,6 +424,7 @@ export function OltDialog({
         name: name.trim(),
         code: code.trim() ? code.trim().toUpperCase() : undefined,
         oltType,
+        brand: brand === 'none' ? null : brand,
         ponPorts: ponRows.map((row) => ({
           label: row.label.trim(),
           name: row.name?.trim() || null,
@@ -278,11 +453,6 @@ export function OltDialog({
   const ponCapacity = ponOnuCapacity(oltType);
   const ponOnuTotal = ponRows.reduce((sum, row) => sum + (row.onus ?? 0), 0);
   const ponFullCount = ponRows.filter((row) => ponPortOccupancy(row, ponCapacity).full).length;
-  const areaSubAreas = subAreas.filter((subArea) => subArea.areaId === areaId);
-  const activeArea = areas.find((area) => area.id === areaId) ?? null;
-  const subAreaValue = areaSubAreas.some((subArea) => subArea.id === subAreaId)
-    ? subAreaId
-    : 'none';
 
   const attachedLinks = olt
     ? links.filter((link) => link.fromOltId === olt.id || link.toOltId === olt.id)
@@ -337,26 +507,118 @@ export function OltDialog({
             />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="olt-form-area">Service area</Label>
+              <Select
+                value={areaId}
+                onValueChange={(value) => {
+                  setAreaId(value);
+                  setSubAreaId('none');
+                }}
+              >
+                <SelectTrigger id="olt-form-area">
+                  <SelectValue placeholder="Unassigned" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Unassigned</SelectItem>
+                  {areas.map((area) => (
+                    <SelectItem key={area.id} value={area.id}>
+                      {area.districtName} · {area.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="olt-form-sub-area">Sub-area</Label>
+                <Button
+                  type="button"
+                  variant="subtle"
+                  size="sm"
+                  className="h-6 px-2 text-[10px]"
+                  disabled={areaId === 'none'}
+                  title={
+                    areaId === 'none'
+                      ? 'Pick a service area first'
+                      : `Create a sub-area in ${activeArea?.name ?? 'this area'}`
+                  }
+                  onClick={() => setSubAreaFormOpen(true)}
+                >
+                  <Plus className="size-3" />
+                  New
+                </Button>
+              </div>
+              <Select
+                value={subAreaValue}
+                onValueChange={setSubAreaId}
+                disabled={areaId === 'none'}
+              >
+                <SelectTrigger id="olt-form-sub-area">
+                  <SelectValue
+                    placeholder={areaId === 'none' ? 'Pick a service area first' : 'No sub-area'}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No sub-area</SelectItem>
+                  {areaSubAreas.map((subArea) => (
+                    <SelectItem key={subArea.id} value={subArea.id}>
+                      {subArea.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="olt-form-name">OLT name</Label>
               <Input
                 id="olt-form-name"
                 required
-                placeholder="Gulshan Core OLT"
+                placeholder="Nirala OLT"
                 value={name}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  setName(val);
+                  setNameManual(val.trim().length > 0);
+                }}
               />
             </div>
             <div className="space-y-2">
               <Label htmlFor="olt-form-code">Code</Label>
               <Input
                 id="olt-form-code"
-                placeholder="OLT-DHK-01"
+                placeholder="OLT-NIR-1"
                 value={code}
-                onChange={(event) => setCode(event.target.value.toUpperCase())}
+                onChange={(event) => {
+                  const val = event.target.value.toUpperCase();
+                  setCode(val);
+                  setCodeManual(val.trim().length > 0);
+                }}
                 className="font-mono text-[12px] tracking-wide"
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="olt-form-brand">OLT Brand</Label>
+              <Select value={brand} onValueChange={setBrand}>
+                <SelectTrigger id="olt-form-brand" className="h-9 text-[12px]">
+                  <SelectValue placeholder="Select OLT brand" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Unspecified</SelectItem>
+                  {brand !== 'none' && !OLT_BRANDS.includes(brand as (typeof OLT_BRANDS)[number]) ? (
+                    <SelectItem value={brand}>{brand}</SelectItem>
+                  ) : null}
+                  {OLT_BRANDS.map((item) => (
+                    <SelectItem key={item} value={item}>
+                      {item}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-2">
               <Label htmlFor="olt-form-type">OLT Type</Label>
@@ -365,8 +627,8 @@ export function OltDialog({
                   <SelectValue placeholder="OLT Type" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="gpon">GPON</SelectItem>
                   <SelectItem value="epon">EPON</SelectItem>
+                  <SelectItem value="gpon">GPON</SelectItem>
                   <SelectItem value="xgs_pon">XGS-PON</SelectItem>
                   <SelectItem value="xg_pon">XG-PON</SelectItem>
                   <SelectItem value="combo">Combo PON</SelectItem>
@@ -396,8 +658,8 @@ export function OltDialog({
           </div>
 
           <section className="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
                 <p className="text-[12px] font-semibold">PON ports</p>
                 <p className="text-[10px] text-muted-foreground">
                   {ponRows.filter((row) => row.status !== 'in_use').length} of {ponRows.length} free
@@ -406,23 +668,58 @@ export function OltDialog({
                     <span className="font-semibold text-destructive"> · {ponFullCount} full</span>
                   ) : null}
                   {' '}· {ponCapacity} ONUs per port ({oltType.replace('_', '-').toUpperCase()})
+                  {!olt ? (
+                    <span className="font-medium text-amber-600 dark:text-amber-400">
+                      {' '}· Port name &amp; VLAN ID required
+                    </span>
+                  ) : null}
                 </p>
               </div>
-              <Button
-                type="button"
-                variant="subtle"
-                size="sm"
-                disabled={ponRows.length >= MAX_PORTS}
-                onClick={() =>
-                  setPonRows((rows) => [
-                    ...rows,
-                    { label: nextPortLabel(rows, PON_PREFIX), outputDbm: 3 },
-                  ])
-                }
-              >
-                <Plus className="size-3.5" />
-                Add PON
-              </Button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <label htmlFor="olt-pon-count" className="text-[11px] text-muted-foreground whitespace-nowrap">
+                  No. of ports
+                </label>
+                <Input
+                  id="olt-pon-count"
+                  type="number"
+                  min={1}
+                  max={PON_MAX}
+                  step={1}
+                  value={ponRows.length}
+                  onChange={(event) => {
+                    const count = Math.min(PON_MAX, Math.max(1, Math.trunc(Number(event.target.value)) || 1));
+                    setPonRows((rows) => {
+                      if (count === rows.length) return rows;
+                      if (count < rows.length) {
+                        // Shrink — keep existing rows, re-compute auto names with new count
+                        const trimmed = rows.slice(0, count);
+                        return trimmed.map((row) =>
+                          row.nameManual
+                            ? row
+                            : { ...row, name: buildAutoPortName(brand, oltType, placeName, count, row.vlanId) },
+                        );
+                      }
+                      // Grow — add new rows with sequential labels
+                      const next = rows.map((row) =>
+                        row.nameManual
+                          ? row
+                          : { ...row, name: buildAutoPortName(brand, oltType, placeName, count, row.vlanId) },
+                      );
+                      for (let i = rows.length; i < count; i++) {
+                        const label = `${PON_PREFIX}${i + 1}`;
+                        next.push({
+                          label,
+                          name: buildAutoPortName(brand, oltType, placeName, count, null),
+                          nameManual: false,
+                          outputDbm: 3,
+                        });
+                      }
+                      return next;
+                    });
+                  }}
+                  className="h-7 w-16 text-center font-mono text-[12px]"
+                />
+              </div>
             </div>
 
             {ponRows.map((row, index) => (
@@ -432,6 +729,7 @@ export function OltDialog({
               >
                 <div className="flex items-center gap-2">
                   <Input
+                    required
                     aria-label={`PON port ${index + 1}`}
                     placeholder="GPON 0/1/1"
                     value={row.label}
@@ -439,23 +737,19 @@ export function OltDialog({
                     className="h-9 min-w-0 flex-1 font-mono text-[11.5px]"
                   />
                   <PortStatusPill port={row} capacity={ponCapacity} />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`Remove PON port ${index + 1}`}
-                    disabled={ponRows.length === 1}
-                    onClick={() => setPonRows((rows) => rows.filter((_row, i) => i !== index))}
-                  >
-                    <X className="size-3.5" />
-                  </Button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
+                    required={!olt}
                     aria-label={`PON port ${index + 1} name`}
-                    placeholder="Port name, e.g. Gulshan feeder"
+                    placeholder={!olt ? 'Port name * (e.g. BDCOM_NIRALA_1PORT_VLAN_800)' : 'Port name, e.g. Gulshan feeder'}
                     value={row.name ?? ''}
-                    onChange={(event) => updatePon(index, { name: event.target.value })}
+                    onChange={(event) =>
+                      updatePon(index, {
+                        name: event.target.value,
+                        nameManual: event.target.value.trim().length > 0,
+                      })
+                    }
                     className="h-9 min-w-[140px] flex-1 text-[11.5px]"
                   />
                   <Select
@@ -480,13 +774,14 @@ export function OltDialog({
                     </SelectContent>
                   </Select>
                   <Input
+                    required={!olt}
                     type="number"
                     min={1}
                     max={4094}
                     step={1}
                     aria-label={`PON port ${index + 1} VLAN`}
                     inputMode="numeric"
-                    placeholder="VLAN"
+                    placeholder={!olt ? 'VLAN *' : 'VLAN'}
                     value={row.vlanId ?? ''}
                     onChange={(event) => {
                       const digits = event.target.value.replace(/[^0-9]/g, '').slice(0, 4);
@@ -498,70 +793,6 @@ export function OltDialog({
               </div>
             ))}
           </section>
-
-          <div className="space-y-2">
-            <Label htmlFor="olt-form-area">Service area</Label>
-            <Select
-              value={areaId}
-              onValueChange={(value) => {
-                setAreaId(value);
-                setSubAreaId('none');
-              }}
-            >
-              <SelectTrigger id="olt-form-area">
-                <SelectValue placeholder="Unassigned" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">Unassigned</SelectItem>
-                {areas.map((area) => (
-                  <SelectItem key={area.id} value={area.id}>
-                    {area.districtName} · {area.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="olt-form-sub-area">Sub-area</Label>
-              <Button
-                type="button"
-                variant="subtle"
-                size="sm"
-                className="h-7 px-2 text-[10.5px]"
-                disabled={areaId === 'none'}
-                title={
-                  areaId === 'none'
-                    ? 'Pick a service area first'
-                    : `Create a sub-area in ${activeArea?.name ?? 'this area'}`
-                }
-                onClick={() => setSubAreaFormOpen(true)}
-              >
-                <Plus className="size-3" />
-                New
-              </Button>
-            </div>
-            <Select
-              value={subAreaValue}
-              onValueChange={setSubAreaId}
-              disabled={areaId === 'none'}
-            >
-              <SelectTrigger id="olt-form-sub-area">
-                <SelectValue
-                  placeholder={areaId === 'none' ? 'Pick a service area first' : 'No sub-area'}
-                />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">No sub-area</SelectItem>
-                {areaSubAreas.map((subArea) => (
-                  <SelectItem key={subArea.id} value={subArea.id}>
-                    {subArea.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">

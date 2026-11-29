@@ -327,34 +327,56 @@ export function Sidebar({
   const showOnus = filter === 'all' || filter === 'onu';
   const showLinks = filter === 'all' || filter === 'link';
 
-  // Everything filed under each sub-area, so the map layer checkbox has a
-  // matching inventory tree. Search narrows the groups just like the flat lists.
-  const subAreaGroups = useMemo(
-    () =>
-      subAreas
-        .map((subArea) => ({
+  // Everything filed under each sub-area, grouped in a single pass so the
+  // inventory tree stays O(N) regardless of sub-area count.
+  const subAreaGroups = useMemo(() => {
+    const bucket = <T extends { subAreaId?: string | null }>(items: T[]) => {
+      const map = new Map<string, T[]>();
+      for (const item of items) {
+        if (!item.subAreaId) continue;
+        const list = map.get(item.subAreaId);
+        if (list) list.push(item);
+        else map.set(item.subAreaId, [item]);
+      }
+      return map;
+    };
+
+    const mTjs = bucket(matchedTjs);
+    const mOlts = bucket(matchedOlts);
+    const mOnus = bucket(matchedOnus);
+    const mLinks = bucket(matchedLinks);
+    const allTjs = bucket(tjs);
+    const allOlts = bucket(olts);
+    const allOnus = bucket(onus);
+    const allLinks = bucket(links);
+
+    return subAreas
+      .map((subArea) => {
+        const saTjs = allTjs.get(subArea.id) ?? [];
+        const saLinks = allLinks.get(subArea.id) ?? [];
+        return {
           subArea,
-          tjs: matchedTjs.filter((tj) => tj.subAreaId === subArea.id),
-          olts: matchedOlts.filter((olt) => olt.subAreaId === subArea.id),
-          onus: matchedOnus.filter((onu) => onu.subAreaId === subArea.id),
-          links: matchedLinks.filter((link) => link.subAreaId === subArea.id),
+          tjs: mTjs.get(subArea.id) ?? [],
+          olts: mOlts.get(subArea.id) ?? [],
+          onus: mOnus.get(subArea.id) ?? [],
+          links: mLinks.get(subArea.id) ?? [],
           totals: {
-            tjs: tjs.filter((tj) => tj.subAreaId === subArea.id).length,
-            olts: olts.filter((olt) => olt.subAreaId === subArea.id).length,
-            onus: onus.filter((onu) => onu.subAreaId === subArea.id).length,
-            links: links.filter((link) => link.subAreaId === subArea.id).length,
+            tjs: saTjs.length,
+            olts: (allOlts.get(subArea.id) ?? []).length,
+            onus: (allOnus.get(subArea.id) ?? []).length,
+            links: saLinks.length,
             cutCount:
-              tjs.filter((tj) => tj.subAreaId === subArea.id && tj.isCut).length +
-              links.filter((link) => link.subAreaId === subArea.id && link.status === 'cut').length,
+              saTjs.filter((tj) => tj.isCut).length +
+              saLinks.filter((link) => link.status === 'cut').length,
           },
-        }))
-        .filter(
-          (group) =>
-            !query ||
-            group.tjs.length + group.olts.length + group.onus.length + group.links.length > 0,
-        ),
-    [subAreas, matchedTjs, matchedOlts, matchedOnus, matchedLinks, tjs, olts, onus, links, query],
-  );
+        };
+      })
+      .filter(
+        (group) =>
+          !query ||
+          group.tjs.length + group.olts.length + group.onus.length + group.links.length > 0,
+      );
+  }, [subAreas, matchedTjs, matchedOlts, matchedOnus, matchedLinks, tjs, olts, onus, links, query]);
 
   const unassigned = useMemo<InventorySlice>(
     () => ({

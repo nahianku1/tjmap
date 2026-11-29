@@ -9,7 +9,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { TIA_CORE_COLORS, type FibreCableType } from '@/lib/fibre-cores';
+import {
+  TIA_CORE_COLORS,
+  tubeColor,
+  tubeName,
+  type FibreCableType,
+} from '@/lib/fibre-cores';
 
 interface LinkTypeDialogProps {
   open: boolean;
@@ -73,13 +78,19 @@ export function LinkTypeDialog({ open, onOpenChange, deviceCode, onSelect }: Lin
             </span>
             <span className="text-[12.5px] font-semibold text-foreground">Multi-tube cable</span>
             <span className="text-[10.5px] leading-relaxed text-muted-foreground">
-              Starts with one 12-core tube and adds whole tubes in the TIA colour code, each core
-              numbered inside its tube.
+              Tubes follow the TIA-598 colour and name code (Blue, Orange, …) and each tube can
+              carry its own number of cores.
             </span>
             <span className="mt-auto space-y-1 pt-1">
               {[1, 2].map((tube) => (
                 <span key={tube} className="flex items-center gap-1">
-                  <span className="font-mono text-[8px] text-muted-foreground">Tube {tube}</span>
+                  <span
+                    className="size-2 rounded-full ring-1 ring-black/10 dark:ring-white/15"
+                    style={{ backgroundColor: tubeColor(tube) }}
+                  />
+                  <span className="font-mono text-[8px] text-muted-foreground">
+                    Tube {tube} · {tubeName(tube)}
+                  </span>
                   {Array.from({ length: 12 }, (_value, index) => (
                     <span
                       key={index}

@@ -32,9 +32,16 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import type { DeviceKind, FibreLink } from '@/lib/types';
+import type { DeviceKind, FibreLink, LinkCore } from '@/lib/types';
 import { computeSpanLoss } from '@/lib/power-budget';
-import { displayCoreLabel, tubeOf } from '@/lib/fibre-cores';
+import {
+  displayCoreLabel,
+  isTubeCable,
+  plainColourLabel,
+  resolveTubeSizes,
+  tubeColor,
+  tubeName,
+} from '@/lib/fibre-cores';
 import { cn, coordinatesText, formatDistance } from '@/lib/utils';
 
 interface LinkDetailPanelProps {
@@ -48,6 +55,11 @@ interface LinkDetailPanelProps {
 }
 
 const KIND_LABEL: Record<DeviceKind, string> = { tj: 'TJ', olt: 'OLT', onu: 'ONU' };
+
+/** A strand carries traffic when both of its ends are patched. */
+function coreConnected(core: LinkCore): boolean {
+  return core.status === 'connected' || Boolean(core.fromCoreLabel && core.toCoreLabel);
+}
 
 function DeviceKindIcon({ kind, className }: { kind: DeviceKind; className?: string }) {
   if (kind === 'olt') return <Server className={className} />;
@@ -74,6 +86,27 @@ export function LinkDetailPanel({
     ).length;
     return { total, connected, free: Math.max(0, total - connected) };
   }, [link]);
+
+  // Every tube of the cable is its own section, with the strands it actually
+  // carries — tubes may hold different numbers of cores.
+  const coreGroups = useMemo(() => {
+    const cores = link?.cores ?? [];
+    if (!link || cores.length === 0) return [];
+    const tubeCable = isTubeCable(link);
+    const sizes = tubeCable ? resolveTubeSizes(link.tubeSizes, cores.length) : [cores.length];
+    let start = 0;
+    return sizes.map((size, index) => {
+      const group = {
+        tube: tubeCable ? index + 1 : 0,
+        size,
+        start,
+        cores: cores.slice(start, start + size),
+      };
+      start += size;
+      return group;
+    });
+  }, [link]);
+  const tubeCount = coreGroups.filter((group) => group.tube > 0).length;
 
   async function copyFibreId() {
     if (!link) return;
@@ -121,8 +154,8 @@ export function LinkDetailPanel({
               <SheetDescription>
                 {KIND_LABEL[link.fromKind]} to {KIND_LABEL[link.toKind]} ·{' '}
                 {formatDistance(link.lengthM)} · {stats.total} cores
-                {stats.total > 0
-                  ? ` · ${tubeOf(stats.total)} tube${tubeOf(stats.total) === 1 ? '' : 's'}`
+                {tubeCount > 0
+                  ? ` · ${tubeCount} tube${tubeCount === 1 ? '' : 's'}`
                   : ''}
                 {path.length > 0 ? ` · ${path.length} bends` : ' · straight route'}
               </SheetDescription>
@@ -244,8 +277,8 @@ export function LinkDetailPanel({
                   </p>
                   <span className="font-mono text-[10px] text-muted-foreground">
                     {stats.total} cores
-                    {stats.total > 0
-                      ? ` · ${tubeOf(stats.total)} tube${tubeOf(stats.total) === 1 ? '' : 's'}`
+                    {tubeCount > 0
+                      ? ` · ${tubeCount} tube${tubeCount === 1 ? '' : 's'}`
                       : ''}
                   </span>
                 </div>
@@ -254,10 +287,33 @@ export function LinkDetailPanel({
                     No cores recorded for this link.
                   </p>
                 ) : (
-                  <div className="space-y-1.5">
-                    {link.cores.map((core, index) => {
-                      const connected =
-                        core.status === 'connected' || Boolean(core.fromCoreLabel && core.toCoreLabel);
+                  <div className="space-y-2">
+                    {coreGroups.map((group) => {
+                      const inUse = group.cores.filter(coreConnected).length;
+                      return (
+                        <div
+                          key={group.tube > 0 ? `tube-${group.tube}` : 'cores'}
+                          className="space-y-1.5"
+                        >
+                          {group.tube > 0 ? (
+                            <div className="flex items-center gap-2 px-0.5">
+                              <span
+                                className="size-3 shrink-0 rounded-full border border-white/70 shadow-inner dark:border-white/20"
+                                style={{ backgroundColor: tubeColor(group.tube) }}
+                                title={`Tube ${group.tube} · TIA ${tubeName(group.tube)}`}
+                              />
+                              <p className="text-[9.5px] font-semibold uppercase tracking-[0.12em]">
+                                Tube {group.tube} · {tubeName(group.tube)}
+                              </p>
+                              <span className="font-mono text-[9px] text-muted-foreground">
+                                {inUse} in use · {group.size - inUse} free
+                              </span>
+                              <span className="h-px flex-1 bg-border/60" />
+                            </div>
+                          ) : null}
+                    {group.cores.map((core, offset) => {
+                      const index = group.start + offset;
+                      const connected = coreConnected(core);
                       return (
                         <div
                           key={`${core.label}-${index}`}
@@ -277,7 +333,9 @@ export function LinkDetailPanel({
                               className="min-w-0 flex-1 truncate text-[11.5px] font-medium"
                               title={`Cable core ${Number(core.index) || index + 1}`}
                             >
-                              {displayCoreLabel(core.label, Number(core.index) || index + 1)}
+                              {plainColourLabel(
+                                displayCoreLabel(core.label, Number(core.index) || index + 1),
+                              )}
                             </span>
                             <span
                               className={cn(
@@ -326,6 +384,9 @@ export function LinkDetailPanel({
                               </p>
                             </div>
                           </div>
+                        </div>
+                      );
+                    })}
                         </div>
                       );
                     })}

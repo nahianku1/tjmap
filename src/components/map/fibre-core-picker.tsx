@@ -14,7 +14,12 @@ import {
 import { Input } from '@/components/ui/input';
 import { api, ApiError } from '@/lib/api';
 import type { DeviceKind, FibreLink, LinkCore } from '@/lib/types';
-import { displayCoreLabel, tubeOf } from '@/lib/fibre-cores';
+import {
+  displayCoreLabel,
+  plainColourLabel,
+  resolveTubeSizes,
+  tubeName,
+} from '@/lib/fibre-cores';
 import { CoreDot } from './core-dot';
 
 interface FibreCorePickerProps {
@@ -67,21 +72,22 @@ export function FibreCorePicker({ kind, deviceId, links, onPatched }: FibreCoreP
   async function patch(
     link: FibreLink,
     side: 'from' | 'to',
-    targetLabel: string | null,
+    targetIndex: number | null,
     lossDb: number,
   ) {
     const existingCores = coresFor(link);
     const current = patchedCore(existingCores, side);
-    // A strand only carries a run when both ends are patched on the same row, so
-    // moving onto another core moves the far end with it; the local port labels
-    // at each end are kept.
+    const currentIndex = current ? Number(current.index) : null;
+    // Every strand is identified by its own index: two tubes can both carry a
+    // `Blue` core, and patching one must never touch the other.
     const cores: LinkCore[] = existingCores.map((core) => {
       const next: LinkCore = { ...core, lossDb: Number(core.lossDb ?? 0) };
-      if (targetLabel && core.label === targetLabel) {
+      const index = Number(core.index);
+      if (targetIndex !== null && index === targetIndex) {
         next.fromCoreLabel = current?.fromCoreLabel ?? core.fromCoreLabel ?? null;
         next.toCoreLabel = current?.toCoreLabel ?? core.toCoreLabel ?? null;
         next.lossDb = lossDb;
-      } else if (current && core.label === current.label && core.label !== targetLabel) {
+      } else if (currentIndex !== null && index === currentIndex && index !== targetIndex) {
         next.fromCoreLabel = null;
         next.toCoreLabel = null;
       }
@@ -92,12 +98,16 @@ export function FibreCorePicker({ kind, deviceId, links, onPatched }: FibreCoreP
     try {
       const saved = await api.updateLink(link.id, { cores });
       setSavedCores((previous) => ({ ...previous, [link.id]: saved.cores ?? cores }));
-      const landed = targetLabel
-        ? `moved to ${displayCoreLabel(targetLabel)} on ${saved.fibreId}`
+      const target =
+        targetIndex === null
+          ? null
+          : existingCores.find((core) => Number(core.index) === targetIndex) ?? null;
+      const landed = target
+        ? `moved to ${displayCoreLabel(target.label, targetIndex ?? 1)} on ${saved.fibreId}`
         : `unpatched from ${saved.fibreId}`;
       toast.success(`${kind.toUpperCase()} ${landed}`, {
         description:
-          lossDb > 0 && targetLabel ? `Core loss ${lossDb.toFixed(2)} dB applied.` : undefined,
+          lossDb > 0 && target ? `Core loss ${lossDb.toFixed(2)} dB applied.` : undefined,
       });
       await onPatched?.();
     } catch (err) {
@@ -128,16 +138,20 @@ export function FibreCorePicker({ kind, deviceId, links, onPatched }: FibreCoreP
         if (!side) return null;
         const cores = coresFor(link);
         const current = patchedCore(cores, side);
-        // Group the cable's strands by tube so every tube of a multi-tube cable is
-        // selectable, and mark strands another device already occupies.
+        // Group the cable's strands by the tubes it actually carries (each tube
+        // can hold a different number of cores), marking strands already taken.
         const tubes = new Map<number, { core: LinkCore; position: number; used: boolean }[]>();
-        cores.forEach((core, position) => {
-          const used =
-            Boolean(core.fromCoreLabel || core.toCoreLabel) && core.label !== current?.label;
-          const tube = tubeOf(Number(core.index) || position + 1);
-          const list = tubes.get(tube) ?? [];
-          list.push({ core, position, used });
-          tubes.set(tube, list);
+        let offset = 0;
+        resolveTubeSizes(link.tubeSizes, cores.length).forEach((size, tubeIndex) => {
+          cores.slice(offset, offset + size).forEach((core, position) => {
+            const used =
+              Boolean(core.fromCoreLabel || core.toCoreLabel) &&
+              Number(core.index) !== Number(current?.index);
+            const list = tubes.get(tubeIndex + 1) ?? [];
+            list.push({ core, position: offset + position, used });
+            tubes.set(tubeIndex + 1, list);
+          });
+          offset += size;
         });
         return (
           <div key={link.id} className="flex flex-wrap items-center gap-2">
@@ -149,25 +163,31 @@ export function FibreCorePicker({ kind, deviceId, links, onPatched }: FibreCoreP
               </p>
             </div>
             <Select
-              value={current?.label ?? 'none'}
+              value={current ? String(Number(current.index)) : 'none'}
               disabled={busy === link.id}
-              onValueChange={(value) =>
+              onValueChange={(value) => {
+                const picked =
+                  value === 'none'
+                    ? null
+                    : cores.find((core) => String(Number(core.index)) === value) ?? null;
                 patch(
                   link,
                   side,
-                  value === 'none' ? null : value,
-                  Number(cores.find((core) => core.label === value)?.lossDb ?? 0),
-                )
-              }
+                  picked ? Number(picked.index) : null,
+                  Number(picked?.lossDb ?? 0),
+                );
+              }}
             >
               <SelectTrigger aria-label={`Core on ${link.fibreId}`} className="h-9 w-[168px] font-mono text-[11px]">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <CoreDot color={current?.color} />
                   <span className="truncate">
                     {current
-                      ? displayCoreLabel(
-                          current.label,
-                          Number(current.index) || cores.indexOf(current) + 1,
+                      ? plainColourLabel(
+                          displayCoreLabel(
+                            current.label,
+                            Number(current.index) || cores.indexOf(current) + 1,
+                          ),
                         )
                       : 'Unpatched'}
                   </span>
@@ -185,23 +205,25 @@ export function FibreCorePicker({ kind, deviceId, links, onPatched }: FibreCoreP
                   return (
                     <SelectGroup key={`${link.id}-tube-${tube}`}>
                       <SelectLabel className="font-mono text-[9.5px] uppercase tracking-[0.1em]">
-                        Tube {tube} · {freeCount} selectable
+                        Tube {tube} · {tubeName(tube)} · {freeCount} selectable
                         {entries.length - freeCount > 0
                           ? ` · ${entries.length - freeCount} in use`
                           : ''}
                       </SelectLabel>
                       {entries.map(({ core, position, used }) => (
                         <SelectItem
-                          key={`${link.id}-${core.label}`}
-                          value={core.label}
+                          key={`${link.id}-core-${Number(core.index)}`}
+                          value={String(Number(core.index))}
                           disabled={used}
                         >
                           <span className="inline-flex items-center gap-1.5">
                             <CoreDot color={core.color} />
                             <span>
-                              {displayCoreLabel(
-                                core.label,
-                                Number(core.index) || position + 1,
+                              {plainColourLabel(
+                                displayCoreLabel(
+                                  core.label,
+                                  Number(core.index) || position + 1,
+                                ),
                               )}
                             </span>
                             {Number(core.lossDb ?? 0) > 0 ? (
@@ -231,13 +253,13 @@ export function FibreCorePicker({ kind, deviceId, links, onPatched }: FibreCoreP
               inputMode="decimal"
               disabled={busy === link.id || !current}
               defaultValue={current ? String(Number(current.lossDb ?? 0)) : '0'}
-              key={`${link.id}-${current?.label ?? 'none'}-loss`}
+              key={`${link.id}-${current ? Number(current.index) : 'none'}-loss`}
               onBlur={(event) => {
                 const value = Number(event.target.value);
                 if (!current || !Number.isFinite(value)) return;
                 const clamped = Math.min(Math.max(value, 0), 99);
                 if (Math.abs(clamped - Number(current.lossDb ?? 0)) < 0.005) return;
-                void patch(link, side, current.label, clamped);
+                void patch(link, side, Number(current.index), clamped);
               }}
               className="h-9 w-[78px] font-mono text-[11px]"
             />

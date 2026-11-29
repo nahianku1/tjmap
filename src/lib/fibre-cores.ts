@@ -35,6 +35,24 @@ export const TIA_CORE_COLORS = [
   '#0891b2', // 12 Aqua
 ] as const;
 
+/** Most strands a single tube may carry (TIA cables come in 4, 6, 8, 12 and 24-fibre units). */
+export const MAX_CORES_PER_TUBE = 48;
+
+/** A cable carries at most 12 tubes (their colours then repeat). */
+export const MAX_TUBES = 12;
+
+/** 1-based tube number → the tube's TIA-598 colour, e.g. `#2563eb` for tube 1. */
+export function tubeColor(tubeNumber: number): string {
+  const n = Math.max(1, Math.round(tubeNumber));
+  return TIA_CORE_COLORS[(n - 1) % TIA_CORE_COLORS.length];
+}
+
+/** 1-based tube number → its TIA-598 name: `Blue`, `Orange`, … `Aqua`, never numbered. */
+export function tubeName(tubeNumber: number): string {
+  const n = Math.max(1, Math.round(tubeNumber));
+  return TIA_CORE_NAMES[(n - 1) % TIA_CORE_NAMES.length];
+}
+
 /** 1-based core number → tube number. */
 export function tubeOf(coreNumber: number): number {
   return Math.floor((Math.max(1, coreNumber) - 1) / CORES_PER_TUBE) + 1;
@@ -65,6 +83,17 @@ export function tiaCoreLabel(coreNumber: number): string {
   const round = Math.ceil(n / CORES_PER_TUBE);
   const name = tiaCoreName(n);
   return round > 1 ? `${name} ${round}` : name;
+}
+
+/**
+ * Drops the old per-cable auto-numbering (`Blue 2`, `Aqua 3`) so a tube's core
+ * is known by its colour name alone; manual names are left untouched.
+ */
+export function plainColourLabel(label: string | null | undefined): string {
+  const raw = (label ?? '').trim();
+  const match = raw.match(/^(.+?) \d+$/);
+  if (!match) return raw;
+  return TIA_CORE_NAMES.includes(match[1] as (typeof TIA_CORE_NAMES)[number]) ? match[1] : raw;
 }
 
 /**
@@ -128,5 +157,43 @@ export function uniqueCoreLabel(label: string, used: Set<string>): string {
   return `${label} ${suffix}`;
 }
 
-/** Cable construction: 12 plain cores, or 12-core tubes repeated. */
+/** Tubes a cable had before its grouping was stored: whole 12-core tubes. */
+export function legacyTubeSizes(coreCount: number): number[] {
+  const count = Math.max(0, Math.min(288, Math.round(coreCount)));
+  const sizes: number[] = [];
+  for (let left = count; left > 0; left -= CORES_PER_TUBE) {
+    sizes.push(Math.min(CORES_PER_TUBE, left));
+  }
+  return sizes;
+}
+
+/**
+ * The tube sizes a cable actually carries. Stored sizes win when they add up to
+ * the cable's strand count; older links fall back to whole 12-core tubes.
+ */
+export function resolveTubeSizes(
+  tubeSizes: number[] | null | undefined,
+  coreCount: number,
+): number[] {
+  const stored = (tubeSizes ?? [])
+    .map((size) => Math.round(Number(size)))
+    .filter((size) => Number.isFinite(size) && size > 0);
+  if (stored.length === 0) return legacyTubeSizes(coreCount);
+  const total = stored.reduce((sum, size) => sum + size, 0);
+  return total === coreCount ? stored : legacyTubeSizes(coreCount);
+}
+
+/** True when a link is built from tubes (multi-tube, or one tube of 12 cores). */
+export function isTubeCable(link: {
+  coreCount?: number;
+  cores?: { label: string }[];
+  tubeSizes?: number[] | null;
+}): boolean {
+  if ((link.tubeSizes?.length ?? 0) > 0) return true;
+  const count = link.coreCount ?? link.cores?.length ?? 0;
+  if (count > CORES_PER_TUBE) return true;
+  return (link.cores ?? []).some((core) => /^T\d+-\d+$/i.test(core.label.trim()));
+}
+
+/** Cable construction: plain cores, or tubes that each carry their own cores. */
 export type FibreCableType = 'core' | 'tube';

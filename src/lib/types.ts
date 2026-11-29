@@ -210,6 +210,7 @@ export interface Olt {
   code: string;
   name: string;
   oltType?: string;
+  brand?: string | null;
   ponPort: string | null;
   uplinkPort: string | null;
   ponPorts: PonPort[];
@@ -234,6 +235,7 @@ export interface OltInput {
   name: string;
   code?: string;
   oltType?: string;
+  brand?: string | null;
   ponPort?: string;
   uplinkPort?: string;
   ponPorts?: PonPort[];
@@ -345,11 +347,15 @@ export interface FibreLink {
   fibreId: string;
   cableType: string | null;
   coreCount: number;
+  /** Cores carried by each tube of a multi-tube cable, in cable order. */
+  tubeSizes?: number[];
   fromCoreLabel?: string | null;
   toCoreLabel?: string | null;
   cores: LinkCore[];
   /** Duct waypoints drawn on the map; empty means a straight span. */
   path: LinkPathPoint[];
+  /** Area the span is filed under; with the sub-area it scopes the fibre ID. */
+  areaId?: string | null;
   subAreaId?: string | null;
   subAreaName?: string | null;
   status: LinkStatus;
@@ -464,6 +470,8 @@ export interface LinkInput {
   fromCoreLabel?: string | null;
   toCoreLabel?: string | null;
   coreCount: number;
+  /** Cores carried by each tube of a multi-tube cable, in cable order. */
+  tubeSizes?: number[];
   status: LinkStatus;
   subAreaId?: string | null;
   notes?: string;

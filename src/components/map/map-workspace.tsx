@@ -33,6 +33,10 @@ import { TjFormDialog } from '@/components/map/tj-form-dialog';
 import { LinkDialog } from '@/components/map/link-dialog';
 import { LinkTypeDialog } from '@/components/map/link-type-dialog';
 import { LinkDetailPanel } from '@/components/map/link-detail-panel';
+import {
+  MapContextMenu,
+  type MapContextMenuTarget,
+} from '@/components/map/map-context-menu';
 import { ConfirmDialog } from '@/components/map/confirm-dialog';
 import { LocationSearch } from '@/components/map/location-search';
 import { MapTransferDialog } from '@/components/map/map-transfer-dialog';
@@ -234,9 +238,13 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
   const [linkTypePicker, setLinkTypePicker] = useState<{ ref: LinkDeviceRef | null } | null>(null);
   const [connectFibreType, setConnectFibreType] = useState<FibreCableType>('tube');
   const connecting = mode === 'connect';
+  /** The cable form handed the map over to polygon-style route drawing. */
+  const [drawingRoute, setDrawingRoute] = useState(false);
   const [linkPath, setLinkPath] = useState<LinkPathPoint[]>([]);
   const [tjToDelete, setTjToDelete] = useState<Tj | null>(null);
   const [linkToDelete, setLinkToDelete] = useState<FibreLink | null>(null);
+  /** Device or cable the map's right-click menu is open for. */
+  const [contextMenu, setContextMenu] = useState<MapContextMenuTarget | null>(null);
   const [selectedDevices, setSelectedDevices] = useState<
     Map<string, { kind: 'tj' | 'olt' | 'onu'; id: string }>
   >(new Map());
@@ -569,6 +577,11 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         if (selectedDevices.size > 0 || mode === 'select') {
           setSelectedDevices(new Map());
           if (mode === 'select') setMode('idle');
+          return;
+        }
+        if (mode === 'draw-link') {
+          setDrawingRoute(false);
+          setMode('idle');
           return;
         }
         if (mode === 'connect') {
@@ -1030,12 +1043,8 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       }
 
       await mutate();
-      if (created.length === 1) {
-        const only = created[0];
-        if (only.kind === 'tj') handleSelectTj(only.id);
-        else if (only.kind === 'olt') handleSelectOlt(only.id);
-        else handleSelectOnu(only.id);
-      }
+      // Adding devices never opens a panel by itself; the toast is the only
+      // confirmation, and the user can click a copy to inspect it.
       if (created.length > 0) {
         const title = created.length === 1 ? 'Device pasted' : `${created.length} devices pasted`;
         const first = positions.find(
@@ -1065,18 +1074,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
     } finally {
       pastingRef.current = false;
     }
-  }, [
-    areaId,
-    clipboard,
-    handleSelectOnu,
-    handleSelectOlt,
-    handleSelectTj,
-    isAdmin,
-    mutate,
-    olts,
-    onus,
-    tjs,
-  ]);
+  }, [areaId, clipboard, isAdmin, mutate, olts, onus, tjs]);
 
   useEffect(() => {
     if (!clipboard || clipboard.length === 0) {
@@ -1432,8 +1430,9 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           }
 
           // Links come last so a line in one layer can join devices created for
-          // another layer. Fibre IDs are unique network-wide, so reload before
-          // each layer — links created by earlier layers must count as taken.
+          // another layer. Fibre IDs are only unique inside one area/sub-area,
+          // so reload before each layer — links created by earlier layers in the
+          // same scope must count as taken.
           for (const [index, layer] of layers.entries()) {
             if (layer.file.links.length === 0) continue;
             const subArea = targets[index];
@@ -1768,6 +1767,202 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
     [areaId, router],
   );
 
+  /**
+   * Opens the fibre-cut joint for a cut cable: the repair TJ starts at the middle
+   * of the cable's drawn route, with every strand of that cable waiting to join.
+   */
+  const handleJoinLink = useCallback((link: FibreLink) => {
+    const points = [
+      { lat: link.fromLat, lng: link.fromLng },
+      ...(link.path ?? []),
+      { lat: link.toLat, lng: link.toLng },
+    ];
+    let midLat = (link.fromLat + link.toLat) / 2;
+    let midLng = (link.fromLng + link.toLng) / 2;
+    if (points.length >= 2) {
+      const segs: number[] = [];
+      let total = 0;
+      for (let i = 0; i < points.length - 1; i++) {
+        const dLat = points[i + 1].lat - points[i].lat;
+        const midLatRad = ((points[i].lat + points[i + 1].lat) / 2) * (Math.PI / 180);
+        const dLng = (points[i + 1].lng - points[i].lng) * Math.cos(midLatRad);
+        const d = Math.sqrt(dLat * dLat + dLng * dLng);
+        segs.push(d);
+        total += d;
+      }
+      if (total > 0) {
+        let target = total / 2;
+        for (let i = 0; i < segs.length; i++) {
+          if (target <= segs[i] || i === segs.length - 1) {
+            const t = segs[i] === 0 ? 0 : target / segs[i];
+            midLat = points[i].lat + (points[i + 1].lat - points[i].lat) * t;
+            midLng = points[i].lng + (points[i + 1].lng - points[i].lng) * t;
+            break;
+          }
+          target -= segs[i];
+        }
+      }
+    }
+
+    const cores = (
+      link.cores?.length
+        ? link.cores
+        : Array.from({ length: link.coreCount || 0 }, (_, i) => ({
+            label: tiaCoreLabel(i + 1),
+            color: tiaCoreColor(i + 1),
+          }))
+    ).map((c, i) => ({
+      label: c.label || tiaCoreLabel(i + 1),
+      color: c.color || tiaCoreColor(i + 1),
+      count: 1,
+      status: 'damaged' as const,
+    }));
+    setJoinRestoreLink(link);
+    setSelectedLinkId(null);
+    setDraftPoint({ lat: midLat, lng: midLng });
+    setDraftAddress(`Cut repair · ${link.fibreId} (${link.fromCode} → ${link.toCode})`);
+    setEditingTj(null);
+    setCreateTjType('cut');
+    setPrefillTjCores(cores);
+    setPrefillTjFibreId(link.fibreId);
+    setTjFormOpen(true);
+  }, []);
+
+  /**
+   * Marks a span cut and damages the cores patched through it, so the connected
+   * devices show the break straight away.
+   */
+  const handleCutLink = useCallback(
+    async (link: FibreLink) => {
+      try {
+        const updated = await api.updateLink(link.id, { status: 'cut' });
+        toast.success(`Link ${updated.fibreId} marked as cut`, {
+          description: 'Use Join to open the fibre cut modal, join cores, and restore it.',
+        });
+        // Optimistically reflect the cut on the link and its connected cores.
+        setLinks((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+        const damageCoresOnTj = (tj: import('@/lib/types').Tj): import('@/lib/types').Tj => {
+          const markDamaged = (core: import('@/lib/types').Core) =>
+            (core as { connectedLinkId?: string }).connectedLinkId === updated.id
+              ? { ...core, status: 'damaged' as const }
+              : core;
+          const damageSplitter = (sp: import('@/lib/types').Tj['splitter']) =>
+            sp ? { ...sp, outputs: (sp.outputs ?? []).map(markDamaged) } : sp;
+          return {
+            ...tj,
+            cores: (tj.cores ?? []).map(markDamaged),
+            outputCores: (tj.outputCores ?? []).map(markDamaged),
+            splitter: damageSplitter(tj.splitter),
+            splitters: (tj.splitters ?? []).map(damageSplitter),
+          };
+        };
+        setLocalTjs((prev) => prev.map(damageCoresOnTj));
+        setLocalOnus((prev) =>
+          prev.map((onu) => ({
+            ...onu,
+            cores: (onu.cores ?? []).map((core) =>
+              (core as { connectedLinkId?: string }).connectedLinkId === updated.id
+                ? { ...core, status: 'damaged' as const }
+                : core,
+            ),
+          })),
+        );
+        await mutate();
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : 'Could not mark this link as cut');
+      }
+    },
+    [mutate],
+  );
+
+  // The right-click menu only stores the id the map reported; its heading and
+  // actions are resolved from current state so a rename or a cut shows up.
+  const contextMenuInfo = useMemo(() => {
+    if (!contextMenu) return null;
+    if (contextMenu.kind === 'link') {
+      const link = links.find((item) => item.id === contextMenu.id);
+      if (!link) return null;
+      return {
+        label: link.fibreId,
+        muted: `${link.fromCode} → ${link.toCode}`,
+        canCut: link.status !== 'cut',
+        canJoin: link.status === 'cut',
+      };
+    }
+    if (contextMenu.kind === 'tj') {
+      const tj = tjs.find((item) => item.id === contextMenu.id);
+      return tj ? { label: tj.code, muted: tj.name, canCut: false, canJoin: false } : null;
+    }
+    if (contextMenu.kind === 'olt') {
+      const olt = olts.find((item) => item.id === contextMenu.id);
+      return olt ? { label: olt.code, muted: olt.name, canCut: false, canJoin: false } : null;
+    }
+    const onu = onus.find((item) => item.id === contextMenu.id);
+    return onu
+      ? { label: onu.username, muted: onu.fibreId ? `Fibre ${onu.fibreId}` : null, canCut: false, canJoin: false }
+      : null;
+  }, [contextMenu, links, tjs, olts, onus]);
+
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const handleContextMenuEdit = useCallback(() => {
+    if (!contextMenu) return;
+    if (contextMenu.kind === 'tj') {
+      const tj = tjs.find((item) => item.id === contextMenu.id);
+      if (!tj) return;
+      setEditingTj(tj);
+      setTjFormOpen(true);
+      return;
+    }
+    if (contextMenu.kind === 'olt') {
+      const olt = olts.find((item) => item.id === contextMenu.id);
+      if (olt) setOltForm({ olt, point: null });
+      return;
+    }
+    if (contextMenu.kind === 'onu') {
+      const onu = onus.find((item) => item.id === contextMenu.id);
+      if (onu) setOnuForm({ onu, point: null });
+      return;
+    }
+    const link = links.find((item) => item.id === contextMenu.id);
+    if (link) setLinkDialog({ from: null, to: null, link });
+  }, [contextMenu, tjs, olts, onus, links]);
+
+  const handleContextMenuDelete = useCallback(() => {
+    if (!contextMenu) return;
+    if (contextMenu.kind === 'tj') {
+      const tj = tjs.find((item) => item.id === contextMenu.id);
+      if (tj) setTjToDelete(tj);
+      return;
+    }
+    if (contextMenu.kind === 'olt') {
+      const olt = olts.find((item) => item.id === contextMenu.id);
+      if (olt) setOltToDelete(olt);
+      return;
+    }
+    if (contextMenu.kind === 'onu') {
+      const onu = onus.find((item) => item.id === contextMenu.id);
+      if (onu) setOnuToDelete(onu);
+      return;
+    }
+    const link = links.find((item) => item.id === contextMenu.id);
+    if (!link) return;
+    setSelectedLinkId((current) => (current === link.id ? null : current));
+    setLinkToDelete(link);
+  }, [contextMenu, tjs, olts, onus, links]);
+
+  const handleContextMenuCut = useCallback(() => {
+    if (!contextMenu || contextMenu.kind !== 'link') return;
+    const link = links.find((item) => item.id === contextMenu.id);
+    if (link && link.status !== 'cut') void handleCutLink(link);
+  }, [contextMenu, links, handleCutLink]);
+
+  const handleContextMenuJoin = useCallback(() => {
+    if (!contextMenu || contextMenu.kind !== 'link') return;
+    const link = links.find((item) => item.id === contextMenu.id);
+    if (link && link.status === 'cut') handleJoinLink(link);
+  }, [contextMenu, links, handleJoinLink]);
+
   const handleTjSaved = useCallback(
     async (saved: Tj) => {
       const wasNewJoint = !editingTj;
@@ -1785,7 +1980,8 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           toast.success(`Link ${updated.fibreId} restored`, {
             description: 'Cores joined and the link is back in service.',
           });
-          setSelectedLinkId(updated.id);
+          // Restoring a cut is part of adding the repair TJ, so the link panel
+          // stays closed; the toast confirms the link is back in service.
           // Optimistically restore cores on connected devices from 'damaged' → 'in_use'.
           setLinks((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
           const restoreCoresOnTj = (tj: import('@/lib/types').Tj): import('@/lib/types').Tj => {
@@ -2059,15 +2255,18 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
 
       // Apply the saved optical parameters straight away so every panel reading
       // localLinks recomputes the chain before the refetch lands.
+      // A brand-new cable is added without opening anything; only editing an
+      // existing one brings its panel back.
+      const wasNewLink = !links.some((item) => item.id === saved.id);
       setLinks((current) =>
         current.some((item) => item.id === saved.id)
           ? current.map((item) => (item.id === saved.id ? saved : item))
           : [...current, saved],
       );
-      setSelectedLinkId(saved.id);
+      if (!wasNewLink) setSelectedLinkId(saved.id);
       await mutate();
     },
-    [mutate, tjs, onus],
+    [mutate, tjs, onus, links],
   );
 
   /**
@@ -2191,6 +2390,48 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
       );
     },
     [connectFrom],
+  );
+
+  /** Device ends of the cable being drawn, so the polygon closes on both. */
+  const drawAnchors = useMemo(() => {
+    const point = (lat?: number | null, lng?: number | null): LinkPathPoint | null =>
+      lat != null && lng != null ? { lat, lng } : null;
+    const link = linkDialog?.link ?? null;
+    if (link) {
+      return { from: point(link.fromLat, link.fromLng), to: point(link.toLat, link.toLng) };
+    }
+    return {
+      from: point(linkDialog?.from?.lat, linkDialog?.from?.lng),
+      to: point(linkDialog?.to?.lat, linkDialog?.to?.lng),
+    };
+  }, [linkDialog]);
+
+  /** Hand the map over to route drawing from the cable form, and take it back. */
+  const setRouteDrawing = useCallback((next: boolean) => {
+    setDrawingRoute(next);
+    setMode(next ? 'draw-link' : 'idle');
+  }, []);
+
+  const handleDrawRoutePoint = useCallback((point: { lat: number; lng: number }) => {
+    setLinkPath((current) => {
+      const last = current[current.length - 1];
+      if (last && Math.abs(last.lat - point.lat) < 1e-5 && Math.abs(last.lng - point.lng) < 1e-5) {
+        return current;
+      }
+      return [...current, point];
+    });
+  }, []);
+
+  const handleDrawRouteMovePoint = useCallback(
+    (index: number, point: { lat: number; lng: number }) => {
+      // Bend 0 is the from-device anchor that closes the drawn route.
+      const offset = drawAnchors.from ? 1 : 0;
+      if (index < offset) return;
+      setLinkPath((current) =>
+        current.map((item, position) => (position === index - offset ? point : item)),
+      );
+    },
+    [drawAnchors],
   );
 
   async function confirmDeleteTj() {
@@ -2398,10 +2639,29 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
                   ? connectFrom && connectFrom.ref.lat != null && connectFrom.ref.lng != null
                     ? [{ lat: connectFrom.ref.lat, lng: connectFrom.ref.lng }, ...connectBends]
                     : connectBends
-                  : []
+                  : drawingRoute
+                    ? [
+                        ...(drawAnchors.from ? [drawAnchors.from] : []),
+                        ...linkPath,
+                        ...(drawAnchors.to ? [drawAnchors.to] : []),
+                      ]
+                    : []
               }
-              onDrawPoint={connecting ? handleConnectBend : undefined}
-              onMoveDrawPoint={connecting ? handleConnectMovePoint : undefined}
+              onDrawPoint={
+                connecting
+                  ? handleConnectBend
+                  : drawingRoute
+                    ? handleDrawRoutePoint
+                    : undefined
+              }
+              onMoveDrawPoint={
+                connecting
+                  ? handleConnectMovePoint
+                  : drawingRoute
+                    ? handleDrawRouteMovePoint
+                    : undefined
+              }
+              onFinishDraw={drawingRoute ? () => setRouteDrawing(false) : undefined}
               connectTarget={connecting ? connectTarget : null}
               connectPorts={connecting ? connectPorts : []}
               onConnectDevice={handleConnectDevice}
@@ -2440,6 +2700,21 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
               selectedDeviceIds={selectedDeviceIds}
               onToggleSelectDevice={handleToggleSelectDevice}
               onSelectDevicesInBox={handleSelectDevicesInBox}
+              onContextMenuDevice={isAdmin ? setContextMenu : undefined}
+              onContextMenuLink={
+                isAdmin ? (menu) => setContextMenu({ kind: 'link', ...menu }) : undefined
+              }
+            />
+
+            <MapContextMenu
+              target={contextMenu}
+              label={contextMenuInfo?.label ?? null}
+              muted={contextMenuInfo?.muted ?? null}
+              onEdit={handleContextMenuEdit}
+              onDelete={handleContextMenuDelete}
+              onCut={contextMenuInfo?.canCut ? handleContextMenuCut : null}
+              onJoin={contextMenuInfo?.canJoin ? handleContextMenuJoin : null}
+              onClose={closeContextMenu}
             />
 
             <LocationSearch
@@ -2511,6 +2786,57 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
                 </div>
               </div>
             )}
+
+            {drawingRoute ? (
+              <div className="pointer-events-none absolute inset-x-0 top-4 z-30 flex justify-center px-4">
+                <div className="pointer-events-auto flex w-full max-w-2xl flex-wrap items-center gap-2 rounded-2xl border border-white/60 bg-background/95 p-2.5 shadow-xl backdrop-blur dark:border-white/10">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
+                    <Waypoints className="size-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">
+                      Drawing route
+                      {linkDialog?.link
+                        ? ''
+                        : connectFibreType === 'core'
+                          ? ' · 12-core cable'
+                          : ' · multi-tube cable'}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      Click the map to add a bend and drag a dot to move it. {linkPath.length} bend
+                      {linkPath.length === 1 ? '' : 's'} · double-click or press Done to return to the
+                      cable form.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={linkPath.length === 0}
+                      onClick={() => setLinkPath((current) => current.slice(0, -1))}
+                    >
+                      <Undo2 className="size-3.5" />
+                      Undo
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={linkPath.length === 0}
+                      onClick={() => setLinkPath([])}
+                    >
+                      <Trash2 className="size-3.5" />
+                      Clear
+                    </Button>
+                    <Button type="button" size="sm" onClick={() => setRouteDrawing(false)}>
+                      <CheckCheck className="size-3.5" />
+                      Done
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             {connecting ? (
               <div className="pointer-events-none absolute inset-x-0 top-4 z-30 flex justify-center px-4">
@@ -2737,101 +3063,10 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           setSelectedLinkId(null);
           setLinkDialog({ from: null, to: null, link });
         }}
-        onCut={async (link) => {
-          try {
-            const updated = await api.updateLink(link.id, { status: 'cut' });
-            toast.success(`Link ${updated.fibreId} marked as cut`, {
-              description: 'Use Join to open the fibre cut modal, join cores, and restore it.',
-            });
-            // Optimistically reflect the cut on the link and its connected cores.
-            setLinks((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
-            const damageCoresOnTj = (tj: import('@/lib/types').Tj): import('@/lib/types').Tj => {
-              const markDamaged = (core: import('@/lib/types').Core) =>
-                (core as { connectedLinkId?: string }).connectedLinkId === updated.id
-                  ? { ...core, status: 'damaged' as const }
-                  : core;
-              const damageSplitter = (sp: import('@/lib/types').Tj['splitter']) =>
-                sp ? { ...sp, outputs: (sp.outputs ?? []).map(markDamaged) } : sp;
-              return {
-                ...tj,
-                cores: (tj.cores ?? []).map(markDamaged),
-                outputCores: (tj.outputCores ?? []).map(markDamaged),
-                splitter: damageSplitter(tj.splitter),
-                splitters: (tj.splitters ?? []).map(damageSplitter),
-              };
-            };
-            setLocalTjs((prev) => prev.map(damageCoresOnTj));
-            setLocalOnus((prev) =>
-              prev.map((onu) => ({
-                ...onu,
-                cores: (onu.cores ?? []).map((core) =>
-                  (core as { connectedLinkId?: string }).connectedLinkId === updated.id
-                    ? { ...core, status: 'damaged' as const }
-                    : core,
-                ),
-              })),
-            );
-            await mutate();
-          } catch (err) {
-            toast.error(err instanceof ApiError ? err.message : 'Could not mark this link as cut');
-          }
+        onCut={(link) => {
+          void handleCutLink(link);
         }}
-        onJoin={(link) => {
-          const points = [
-            { lat: link.fromLat, lng: link.fromLng },
-            ...(link.path ?? []),
-            { lat: link.toLat, lng: link.toLng },
-          ];
-          let midLat = (link.fromLat + link.toLat) / 2;
-          let midLng = (link.fromLng + link.toLng) / 2;
-          if (points.length >= 2) {
-            const segs: number[] = [];
-            let total = 0;
-            for (let i = 0; i < points.length - 1; i++) {
-              const dLat = points[i + 1].lat - points[i].lat;
-              const midLatRad = ((points[i].lat + points[i + 1].lat) / 2) * (Math.PI / 180);
-              const dLng = (points[i + 1].lng - points[i].lng) * Math.cos(midLatRad);
-              const d = Math.sqrt(dLat * dLat + dLng * dLng);
-              segs.push(d);
-              total += d;
-            }
-            if (total > 0) {
-              let target = total / 2;
-              for (let i = 0; i < segs.length; i++) {
-                if (target <= segs[i] || i === segs.length - 1) {
-                  const t = segs[i] === 0 ? 0 : target / segs[i];
-                  midLat = points[i].lat + (points[i + 1].lat - points[i].lat) * t;
-                  midLng = points[i].lng + (points[i + 1].lng - points[i].lng) * t;
-                  break;
-                }
-                target -= segs[i];
-              }
-            }
-          }
-
-          const cores = (
-            link.cores?.length
-              ? link.cores
-              : Array.from({ length: link.coreCount || 0 }, (_, i) => ({
-                  label: tiaCoreLabel(i + 1),
-                  color: tiaCoreColor(i + 1),
-                }))
-          ).map((c, i) => ({
-            label: c.label || tiaCoreLabel(i + 1),
-            color: c.color || tiaCoreColor(i + 1),
-            count: 1,
-            status: 'damaged' as const,
-          }));
-          setJoinRestoreLink(link);
-          setSelectedLinkId(null);
-          setDraftPoint({ lat: midLat, lng: midLng });
-          setDraftAddress(`Cut repair · ${link.fibreId} (${link.fromCode} → ${link.toCode})`);
-          setEditingTj(null);
-          setCreateTjType('cut');
-          setPrefillTjCores(cores);
-          setPrefillTjFibreId(link.fibreId);
-          setTjFormOpen(true);
-        }}
+        onJoin={handleJoinLink}
         onDelete={(link) => {
           setSelectedLinkId(null);
           setLinkToDelete(link);
@@ -2855,6 +3090,7 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
           if (!open) setOltForm(null);
         }}
         olt={oltForm?.olt ?? null}
+        olts={olts}
         draftPoint={oltForm?.point ?? null}
         defaultAreaId={areaId ?? null}
         links={links}
@@ -3038,6 +3274,8 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         open={Boolean(linkDialog)}
         onOpenChange={(open) => {
           if (!open) {
+            setDrawingRoute(false);
+            if (mode === 'draw-link') setMode('idle');
             setLinkDialog(null);
             setLinkDialogPorts(null);
             setLinkDialogInitialPath(null);
@@ -3054,6 +3292,8 @@ export function MapWorkspace({ areaId }: { areaId?: string }) {
         toPort={linkDialogPorts?.to ?? null}
         initialPath={linkDialogInitialPath}
         fibreType={connectFibreType}
+        drawingRoute={drawingRoute}
+        onRequestDraw={() => setRouteDrawing(!drawingRoute)}
         link={linkDialog?.link ?? null}
         path={linkPath}
         onPathChange={setLinkPath}

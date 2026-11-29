@@ -844,7 +844,5 @@ function searchByCoordinate(
   }
 
   return results;
-
-  return results;
 }
 

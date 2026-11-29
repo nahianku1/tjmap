@@ -1,7 +1,18 @@
 'use client';
 
 import { useEffect, useMemo, useState, Fragment } from 'react';
-import { ArrowRight, Cable, Gauge, Layers, Loader2, Plus, Ruler, Trash2, TriangleAlert } from 'lucide-react';
+import {
+  ArrowRight,
+  Cable,
+  Gauge,
+  Layers,
+  Loader2,
+  Plus,
+  Ruler,
+  Trash2,
+  TriangleAlert,
+  Waypoints,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Dialog,
@@ -47,15 +58,17 @@ import { ponOltFamily, ponOnuCapacity, ponOnuFamily, tjPonPortLabel } from '@/li
 import {
   CORES_PER_TUBE,
   displayCoreLabel,
+  MAX_CORES_PER_TUBE,
+  MAX_TUBES,
+  plainColourLabel,
+  resolveTubeSizes,
   tiaCoreColor,
-  tiaCoreLabel,
-  tubeOf,
-  uniqueCoreLabel,
+  tiaCoreName,
+  tubeColor,
+  tubeName,
   type FibreCableType,
 } from '@/lib/fibre-cores';
 import { FibreCorePicker } from '@/components/map/fibre-core-picker';
-
-const CORE_COLORS = Array.from({ length: 12 }, (_item, index) => tiaCoreColor(index + 1));
 
 interface CoreRow {
   /** Stable React key, minted once with crypto.randomUUID() when the row is created. */
@@ -96,53 +109,81 @@ function keyOf(ref: LinkDeviceRef | null | undefined): string {
   return ref ? `${ref.kind}:${ref.id}` : '';
 }
 
-/** Default strand name for a 1-based core number: its TIA colour name. */
-function labelFor(coreNumber: number): string {
-  return tiaCoreLabel(coreNumber);
-}
-
 /** Older links carry their construction in `T1-01`-style strand labels. */
 function inferFibreType(link: FibreLink): FibreCableType {
+  // A recorded tube grouping is authoritative, even when a tube is short.
+  if ((link.tubeSizes?.length ?? 0) > 0) return 'tube';
   if (link.cores.some((core) => /^T\d+-\d+$/i.test(core.label.trim()))) return 'tube';
   return (link.coreCount ?? link.cores.length) > CORES_PER_TUBE ? 'tube' : 'core';
 }
 
-function makeRows(count: number, existing: CoreRow[] = []): CoreRow[] {
-  const used = new Set<string>();
-  return Array.from({ length: Math.max(0, Math.min(count, 288)) }, (_value, index) => {
-    const stored = existing[index]?.label;
-    const label = uniqueCoreLabel(
-      stored ? displayCoreLabel(stored, index + 1) : labelFor(index + 1),
-      used,
-    );
-    used.add(label);
-    return {
-      id: existing[index]?.id ?? optionId(),
-      label,
-      color: existing[index]?.color ?? CORE_COLORS[index % CORE_COLORS.length],
-      fromCore: existing[index]?.fromCore ?? '',
-      toCore: existing[index]?.toCore ?? '',
-      lossDb: Number(existing[index]?.lossDb ?? 0),
-    };
+/** Strand name inside a tube: the TIA-598 colour at that position. */
+function labelInTube(positionInTube: number): string {
+  return tiaCoreName(positionInTube);
+}
+
+/** Total strands a cable's tubes hold. */
+function totalOf(sizes: number[]): number {
+  return sizes.reduce((sum, size) => sum + size, 0);
+}
+
+/** One fresh strand, named by its position inside its tube. */
+function freshRow(positionInTube: number): CoreRow {
+  return {
+    id: optionId(),
+    label: labelInTube(positionInTube),
+    color: tiaCoreColor(positionInTube),
+    fromCore: '',
+    toCore: '',
+    lossDb: 0,
+  };
+}
+
+/**
+ * One row per strand, tube by tube. Existing rows keep their names, ports and
+ * loss, so resizing a tube never loses patch work; new strands are named after
+ * their position in the tube.
+ */
+function makeRows(sizes: number[], existing: CoreRow[] = []): CoreRow[] {
+  const rows: CoreRow[] = [];
+  sizes.forEach((size) => {
+    for (let position = 1; position <= size; position += 1) {
+      const index = rows.length;
+      const stored = existing[index]?.label;
+      rows.push({
+        id: existing[index]?.id ?? optionId(),
+        label: stored ? displayCoreLabel(stored, index + 1) : labelInTube(position),
+        color: existing[index]?.color ?? tiaCoreColor(position),
+        fromCore: existing[index]?.fromCore ?? '',
+        toCore: existing[index]?.toCore ?? '',
+        lossDb: Number(existing[index]?.lossDb ?? 0),
+      });
+    }
   });
+  return rows;
+}
+
+/** Tube grouping of a stored link: its own sizes, or whole 12-core tubes. */
+function sizesFromLink(l: FibreLink): number[] {
+  const count = l.cores.length > 0 ? l.cores.length : (l.coreCount ?? 0);
+  return resolveTubeSizes(l.tubeSizes, count);
 }
 
 function syncRowsFromLink(l: FibreLink): CoreRow[] {
-  const used = new Set<string>();
-  return l.cores.length > 0
-    ? l.cores.map((core, index) => {
-        const label = uniqueCoreLabel(displayCoreLabel(core.label, index + 1), used);
-        used.add(label);
-        return {
-          id: optionId(),
-          label,
-          color: core.color ?? CORE_COLORS[index % CORE_COLORS.length],
-          fromCore: core.fromCoreLabel ?? '',
-          toCore: core.toCoreLabel ?? '',
-          lossDb: Number(core.lossDb ?? 0),
-        };
-      })
-    : makeRows(l.coreCount);
+  const sizes = sizesFromLink(l);
+  if (l.cores.length === 0) return makeRows(sizes);
+  const tubeCable = inferFibreType(l) === 'tube';
+  const existing: CoreRow[] = l.cores.map((core, index) => ({
+    id: optionId(),
+    label: tubeCable
+      ? plainColourLabel(displayCoreLabel(core.label, index + 1))
+      : displayCoreLabel(core.label, index + 1),
+    color: core.color ?? tiaCoreColor(index + 1),
+    fromCore: core.fromCoreLabel ?? '',
+    toCore: core.toCoreLabel ?? '',
+    lossDb: Number(core.lossDb ?? 0),
+  }));
+  return makeRows(sizes, existing);
 }
 
 interface LinkDialogProps {
@@ -165,6 +206,10 @@ interface LinkDialogProps {
   /** Drawn duct waypoints, owned by the workspace so the map can render them. */
   path: LinkPathPoint[];
   onPathChange: (path: LinkPathPoint[]) => void;
+  /** True while the map holds the pointer so the route can be drawn polygon-style. */
+  drawingRoute?: boolean;
+  /** Hides the form and hands the map over to route drawing (and back again). */
+  onRequestDraw?: () => void;
   onSaved: (link: FibreLink, mode: 'create' | 'update') => void;
   onRequestDelete?: (link: FibreLink) => void;
 }
@@ -185,6 +230,8 @@ export function LinkDialog({
   link,
   path,
   onPathChange,
+  drawingRoute = false,
+  onRequestDraw,
   onSaved,
   onRequestDelete,
 }: LinkDialogProps) {
@@ -219,6 +266,9 @@ export function LinkDialog({
   const [toKey, setToKey] = useState('');
   const [fibreId, setFibreId] = useState('');
   const [coreCount, setCoreCount] = useState('4');
+  const [tubeSizes, setTubeSizes] = useState<number[]>([4]);
+  /** Strand the new connection lands on, by row id so resizes keep it selected. */
+  const [selectedCoreId, setSelectedCoreId] = useState<string | null>(null);
   const [attenuation, setAttenuation] = useState('0.35');
   const [spliceCount, setSpliceCount] = useState('2');
   const [connectionLoss, setConnectionLoss] = useState('0.2');
@@ -243,6 +293,8 @@ export function LinkDialog({
     setSpliceCount('2');
     setConnectionLoss('0.2');
     setRows([]);
+    setTubeSizes([4]);
+    setSelectedCoreId(null);
     setStatus('active');
     setSubAreaId('none');
     setNotes('');
@@ -275,6 +327,7 @@ export function LinkDialog({
       setStatus(link.status);
       setSubAreaId(link.subAreaId ?? 'none');
       setNotes(link.notes ?? '');
+      setTubeSizes(sizesFromLink(link));
       setRows(syncRowsFromLink(link));
       return;
     }
@@ -283,12 +336,14 @@ export function LinkDialog({
     setToKey(keyOf(to));
     setFibreId('');
     setCoreCount('4');
+    setSelectedCoreId(null);
     setAttenuation('0.35');
     setSpliceCount('2');
     setConnectionLoss('0.2');
-    // New cables start with 4 strands; names follow the TIA colour
+    // New cables start with one 4-core tube; names follow the TIA-598 colour
     // code and ports picked in the map connection tool land on the first strand.
-    const fresh = makeRows(4);
+    const fresh = makeRows([4]);
+    setTubeSizes([4]);
     fresh[0] = { ...fresh[0], fromCore: fromPort ?? '', toCore: toPort ?? '' };
     setRows(fresh);
     setStatus('active');
@@ -488,6 +543,30 @@ export function LinkDialog({
   }, [editing, fromKey, toKey, rows, tjs, olts, onus, links]);
 
   const connectedCount = rows.filter((row) => row.fromCore && row.toCore).length;
+  // Where every strand sits in its tube, used for the tube headers and counts.
+  const tubeLayout = useMemo(() => {
+    const layout = new Map<
+      number,
+      { tube: number; size: number; start: number; position: number }
+    >();
+    let start = 0;
+    tubeSizes.forEach((size, tubeIndex) => {
+      for (let position = 1; position <= size; position += 1) {
+        layout.set(start + position - 1, { tube: tubeIndex + 1, size, start, position });
+      }
+      start += size;
+    });
+    return layout;
+  }, [tubeSizes]);
+  // The strand this new connection is drawn on. The map's port picks land here,
+  // so a cable's 24 cores never mean hunting through the list for the right row.
+  const selectedIndex = useMemo(() => {
+    if (rows.length === 0) return -1;
+    const byId = rows.findIndex((row) => row.id === selectedCoreId);
+    return byId >= 0 ? byId : 0;
+  }, [rows, selectedCoreId]);
+  // Only a multi-tube cable names tubes; a standard core cable is just colours.
+  const selectedTube = type === 'tube' ? tubeLayout.get(selectedIndex) ?? null : null;
   const fromCode = deviceLabel(fromKey, tjs, olts, onus) ?? 'From device';
   const toCode = deviceLabel(toKey, tjs, olts, onus) ?? 'To device';
   // Bare device codes for the core table, where the kind is already implied.
@@ -510,73 +589,112 @@ export function LinkDialog({
     });
   }
 
-  function applyCoreCount(value: string) {
-    setCoreCount(value);
-    const count = Number(value);
-    if (!Number.isFinite(count) || count < 0) return;
-    setRows((current) => makeRows(Math.round(count), current));
+  /**
+   * Moves the connection onto another strand. The ports picked on the map follow
+   * it; patches the user set by hand on other strands are left alone.
+   */
+  function chooseCore(index: number) {
+    const target = rows[index];
+    if (!target) return;
+    setSelectedCoreId(target.id);
+    if (!fromPort && !toPort) return;
+    setRows((current) =>
+      current.map((row, position) => {
+        if (position === index) {
+          return {
+            ...row,
+            fromCore: row.fromCore || fromPort || '',
+            toCore: row.toCore || toPort || '',
+          };
+        }
+        const next = { ...row };
+        if (fromPort && next.fromCore === fromPort) next.fromCore = '';
+        if (toPort && next.toCore === toPort) next.toCore = '';
+        return next;
+      }),
+    );
   }
 
-  /** Appends one strand, named after the next colour the cable is not using. */
+  /** Sets how many strands a standard core cable carries. */
+  function applyCoreCount(value: string) {
+    setCoreCount(value);
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    const count = Math.max(0, Math.min(288, Math.round(parsed)));
+    const next = makeRows([count], rows);
+    setTubeSizes([next.length]);
+    setRows(next);
+  }
+
+  /** Appends one strand to a standard core cable. */
   function addCore() {
-    setRows((current) => {
-      if (current.length >= 288) return current;
-      const used = new Set(current.map((row) => row.label.trim()));
-      let coreNumber = current.length + 1;
-      while (used.has(labelFor(coreNumber))) coreNumber += 1;
-      const next = [
-        ...current,
-        {
-          id: optionId(),
-          label: labelFor(coreNumber),
-          color: tiaCoreColor(coreNumber),
-          fromCore: '',
-          toCore: '',
-          lossDb: 0,
-        },
-      ];
-      setCoreCount(String(next.length));
-      return next;
-    });
+    if (rows.length >= 288) return;
+    const next = [...rows, freshRow(rows.length + 1)];
+    setRows(next);
+    setTubeSizes([next.length]);
+    setCoreCount(String(next.length));
   }
 
   /** Drops one strand; the remaining strands keep their colour names. */
   function removeCore(removeIndex: number) {
-    setRows((current) => {
-      const next = current.filter((_row, index) => index !== removeIndex);
-      setCoreCount(String(next.length));
-      return next;
-    });
+    const kept = rows.filter((_row, index) => index !== removeIndex);
+    const next = makeRows([kept.length], kept);
+    setRows(next);
+    setTubeSizes([next.length]);
+    setCoreCount(String(next.length));
   }
 
-  /**
-   * Appends one whole tube: 12 more TIA-coloured rows numbered from 01 inside
-   * the new tube, so a multi-tube cable keeps restarting every 12 cores.
-   */
+  /** Appends one whole tube, sized like the last tube, in the TIA tube colour code. */
   function addTube() {
-    setRows((current) => {
-      const next = makeRows(current.length + CORES_PER_TUBE, current);
-      setCoreCount(String(next.length));
-      return next;
-    });
+    if (tubeSizes.length >= MAX_TUBES) return;
+    const size = tubeSizes[tubeSizes.length - 1] ?? CORES_PER_TUBE;
+    if (totalOf([...tubeSizes, size]) > 288) return;
+    const added = Array.from({ length: size }, (_value, index) => freshRow(index + 1));
+    const nextSizes = [...tubeSizes, size];
+    const nextRows = [...rows, ...added];
+    setTubeSizes(nextSizes);
+    setRows(nextRows);
   }
 
   /**
-   * Drops one whole tube (12 rows) and renumbers the rows after it, so the tube
-   * headers and TIA colours stay aligned with the new core count.
+   * Resizes one tube. Strands are added or removed at the end of that tube, so
+   * every other tube keeps its cores, ports and losses.
    */
-  function removeTube(startIndex: number) {
-    setRows((current) => {
-      const next = current
-        .filter((_row, index) => index < startIndex || index >= startIndex + CORES_PER_TUBE)
-        .map((row, index) =>
-          index >= startIndex
-            ? { ...row, label: labelFor(index + 1), color: tiaCoreColor(index + 1) }
-            : row,
-        );
-      setCoreCount(String(next.length));
-      return next;
-    });
+  function resizeTube(tubeIndex: number, value: string) {
+    const parsed = Math.round(Number(value));
+    if (!Number.isFinite(parsed)) return;
+    const size = Math.min(Math.max(parsed, 1), MAX_CORES_PER_TUBE);
+    const current = tubeSizes[tubeIndex] ?? 0;
+    if (size === current) return;
+    const nextSizes = tubeSizes.map((item, index) => (index === tubeIndex ? size : item));
+    if (totalOf(nextSizes) > 288) return;
+    const start = totalOf(tubeSizes.slice(0, tubeIndex));
+    const nextRows = [...rows];
+    if (size > current) {
+      const added = Array.from({ length: size - current }, (_value, index) =>
+        freshRow(current + index + 1),
+      );
+      nextRows.splice(start + current, 0, ...added);
+    } else {
+      nextRows.splice(start + size, current - size);
+    }
+    setTubeSizes(nextSizes);
+    setRows(nextRows);
+  }
+
+  /**
+   * Drops one whole tube and the strands inside it, leaving the remaining tubes
+   * — and their colour names — untouched.
+   */
+  function removeTube(tubeIndex: number) {
+    if (tubeSizes.length <= 1) return;
+    const start = totalOf(tubeSizes.slice(0, tubeIndex));
+    const size = tubeSizes[tubeIndex] ?? 0;
+    const nextSizes = tubeSizes.filter((_size, index) => index !== tubeIndex);
+    const kept = rows.filter((_row, index) => index < start || index >= start + size);
+    const next = makeRows(nextSizes, kept);
+    setTubeSizes(nextSizes);
+    setRows(next);
   }
 
   function updateRow(index: number, patch: Partial<CoreRow>) {
@@ -594,14 +712,14 @@ export function LinkDialog({
     if (fromParts.kind === toParts.kind && fromParts.id === toParts.id) {
       return setError('A device cannot be linked to itself.');
     }
-    if (!Number.isFinite(Number(coreCount)) || Number(coreCount) < 0) {
+    if (type === 'core' && (!Number.isFinite(Number(coreCount)) || Number(coreCount) < 0)) {
       return setError('Core count must be zero or more.');
     }
     if (ponCapacityIssue) return setError(ponCapacityIssue);
 
     const cores = rows.map((row, index) => ({
       index: index + 1,
-      label: row.label.trim() || labelFor(index + 1),
+      label: row.label.trim() || labelInTube(tubeLayout.get(index)?.position ?? index + 1),
       color: row.color,
       fromCoreLabel: row.fromCore || null,
       toCoreLabel: row.toCore || null,
@@ -617,6 +735,7 @@ export function LinkDialog({
       fromCoreLabel: cores.find((core) => core.fromCoreLabel)?.fromCoreLabel ?? null,
       toCoreLabel: cores.find((core) => core.toCoreLabel)?.toCoreLabel ?? null,
       cores,
+      tubeSizes: type === 'tube' ? tubeSizes : [],
       status,
       subAreaId: subAreaValue === 'none' ? null : subAreaValue,
       notes: notes.trim() || undefined,
@@ -656,16 +775,31 @@ export function LinkDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-4xl">
+    <Dialog open={open} modal={!drawingRoute} onOpenChange={onOpenChange}>
+      <DialogContent
+        className={cn('sm:max-w-4xl', drawingRoute && 'invisible pointer-events-none')}
+        hideOverlay={drawingRoute}
+        onEscapeKeyDown={(event) => {
+          if (!drawingRoute) return;
+          event.preventDefault();
+          onRequestDraw?.();
+        }}
+        onInteractOutside={(event) => {
+          // Map clicks belong to the route drawing, never to a dialog dismiss.
+          if (drawingRoute) event.preventDefault();
+        }}
+        onFocusOutside={(event) => {
+          if (drawingRoute) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{editing ? `Link ${link?.fibreId}` : 'Add link'}</DialogTitle>
           <DialogDescription>
             {editing
               ? 'Inspect this fibre and map its cores to the devices at each end.'
               : type === 'core'
-                ? 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with 12 standard cores; add or delete strands and give each core a name and connection state.'
-                : 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with one 12-core tube in the TIA colour code; add whole tubes and give each core a name and connection state.'}
+                ? 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with 4 standard cores named by the TIA-598 colour code; change the core count and each core keeps its own colour, name and connection state.'
+                : 'Connect any two devices — TJs, OLT cabinets or subscriber ONUs. This cable starts with one tube; tubes and cores follow the TIA-598 colour and name code, and each tube can carry its own number of cores.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -702,15 +836,33 @@ export function LinkDialog({
             <Ruler className="size-3" />
             {formatDistance(distance)} route distance
           </span>
+          {path.length > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+              <Waypoints className="size-3" />
+              {path.length} bend{path.length === 1 ? '' : 's'}
+            </span>
+          ) : null}
           <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
             <Cable className="size-3" />
             {rows.length} cores
             {type === 'tube'
-              ? ` · ${tubeOf(rows.length)} tube${tubeOf(rows.length) === 1 ? '' : 's'}`
+              ? ` · ${tubeSizes.length} tube${tubeSizes.length === 1 ? '' : 's'}`
               : ' · standard core cable'}
             {' · '}
             {connectedCount} connected
           </span>
+          {onRequestDraw ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="ml-auto h-7 gap-1.5 px-2.5 text-[11px]"
+              onClick={onRequestDraw}
+            >
+              <Waypoints className="size-3.5" />
+              Draw route on map
+            </Button>
+          ) : null}
         </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -811,7 +963,7 @@ export function LinkDialog({
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className={cn('grid gap-3', type === 'core' && 'sm:grid-cols-2')}>
             <div className="space-y-2">
               <Label htmlFor="link-fibre">Fibre ID</Label>
               <Input
@@ -823,18 +975,20 @@ export function LinkDialog({
                 className="font-mono text-[12px]"
               />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="link-cores">Core count</Label>
-              <Input
-                id="link-cores"
-                type="number"
-                min={0}
-                max={288}
-                value={coreCount}
-                onChange={(event) => applyCoreCount(event.target.value)}
-                className="font-mono text-[12px]"
-              />
-            </div>
+            {type === 'core' ? (
+              <div className="space-y-2">
+                <Label htmlFor="link-cores">Core count</Label>
+                <Input
+                  id="link-cores"
+                  type="number"
+                  min={0}
+                  max={288}
+                  value={coreCount}
+                  onChange={(event) => applyCoreCount(event.target.value)}
+                  className="font-mono text-[12px]"
+                />
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-2">
@@ -979,7 +1133,7 @@ export function LinkDialog({
                   {connectedCount} connected · {rows.length - connectedCount} free · a core connects
                   when both ends are mapped
                   {type === 'tube'
-                    ? ` · ${tubeOf(rows.length)} tube${tubeOf(rows.length) === 1 ? '' : 's'} of ${CORES_PER_TUBE}`
+                    ? ` · ${tubeSizes.length} tube${tubeSizes.length === 1 ? '' : 's'} · TIA-598 tube colours`
                     : ` · ${rows.length} standard core${rows.length === 1 ? '' : 's'}`}
                 </p>
               </div>
@@ -992,13 +1146,129 @@ export function LinkDialog({
                 title={
                   type === 'core'
                     ? 'Append one more core to this cable'
-                    : `Append a ${CORES_PER_TUBE}-core tube with TIA colours restarting at Blue`
+                    : 'Append a tube sized like the last one, in the TIA tube colour code'
                 }
               >
                 <Plus className="size-3" />
-                {type === 'core' ? 'Add core' : `Add tube (${CORES_PER_TUBE} cores)`}
+                {type === 'core' ? 'Add core' : 'Add tube'}
               </Button>
             </div>
+
+            {!editing && rows.length > 0 ? (
+              <div className="mb-2 rounded-xl border border-primary/25 bg-primary/[0.06] px-2.5 py-2 dark:border-primary/25">
+                <div className="flex flex-wrap items-end gap-2">
+                  {type === 'tube' ? (
+                    <div className="space-y-1">
+                      <Label
+                        htmlFor="connect-tube"
+                        className="text-[8.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground"
+                      >
+                        Tube
+                      </Label>
+                      <Select
+                        value={String(selectedTube?.tube ?? 1)}
+                        onValueChange={(value) => {
+                          const tube = Number(value);
+                          const first = Array.from(tubeLayout.values()).find(
+                            (entry) => entry.tube === tube,
+                          );
+                          if (first) chooseCore(first.start);
+                        }}
+                      >
+                        <SelectTrigger
+                          id="connect-tube"
+                          className="h-8 w-[150px] rounded-lg border-border/70 bg-background/80 font-mono text-[10.5px]"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className="size-2.5 shrink-0 rounded-full border border-white/70 dark:border-white/20"
+                              style={{ backgroundColor: tubeColor(selectedTube?.tube ?? 1) }}
+                            />
+                            <span className="truncate">
+                              Tube {selectedTube?.tube ?? 1} · {tubeName(selectedTube?.tube ?? 1)}
+                            </span>
+                          </span>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {tubeSizes.map((size, tubeIndex) => (
+                            <SelectItem key={`connect-tube-${tubeIndex + 1}`} value={String(tubeIndex + 1)}>
+                              <span className="inline-flex items-center gap-1.5">
+                                <span
+                                  className="size-2.5 shrink-0 rounded-full border border-white/70 dark:border-white/20"
+                                  style={{ backgroundColor: tubeColor(tubeIndex + 1) }}
+                                />
+                                <span>
+                                  Tube {tubeIndex + 1} · {tubeName(tubeIndex + 1)}
+                                </span>
+                                <span className="text-[9px] text-muted-foreground">{size} cores</span>
+                              </span>
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="connect-core"
+                      className="text-[8.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground"
+                    >
+                      Core
+                    </Label>
+                    <Select
+                      value={String(selectedIndex)}
+                      onValueChange={(value) => chooseCore(Number(value))}
+                    >
+                      <SelectTrigger
+                        id="connect-core"
+                        className="h-8 w-[190px] rounded-lg border-border/70 bg-background/80 font-mono text-[10.5px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="size-2.5 shrink-0 rounded-full border border-white/70 dark:border-white/20"
+                            style={{ backgroundColor: rows[selectedIndex]?.color }}
+                          />
+                          <span className="truncate">
+                            {selectedTube ? `Tube ${selectedTube.tube} · ` : ''}
+                            {rows[selectedIndex]?.label || `Core ${selectedIndex + 1}`}
+                          </span>
+                        </span>
+                      </SelectTrigger>
+                      <SelectContent className="max-h-72">
+                        {rows.map((row, index) => {
+                          const tube = type === 'tube' ? tubeLayout.get(index) : undefined;
+                          const inUse = Boolean(row.fromCore || row.toCore);
+                          return (
+                            <SelectItem key={`connect-core-${row.id}`} value={String(index)}>
+                              <span className="inline-flex items-center gap-1.5">
+                                <span
+                                  className="size-2.5 shrink-0 rounded-full border border-white/70 dark:border-white/20"
+                                  style={{ backgroundColor: row.color }}
+                                />
+                                <span>
+                                  {tube ? `Tube ${tube.tube} · ` : ''}
+                                  {row.label || labelInTube(tube?.position ?? index + 1)}
+                                </span>
+                                {inUse ? (
+                                  <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                    in use
+                                  </span>
+                                ) : null}
+                              </span>
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <p className="min-w-0 flex-1 pb-1.5 text-[9.5px] leading-relaxed text-muted-foreground">
+                    {type === 'tube'
+                      ? 'Which tube, and which core of that tube, this connection uses. The ports picked on the map land on this strand.'
+                      : 'Which core of this cable the connection uses. The ports picked on the map land on this strand.'}
+                  </p>
+                </div>
+              </div>
+            ) : null}
 
             <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
               {rows.length > 0 ? (
@@ -1016,6 +1286,7 @@ export function LinkDialog({
                 </div>
               ) : null}
               {rows.map((row, index) => {
+                const tube = type === 'tube' ? tubeLayout.get(index) : undefined;
                 const connected = Boolean(row.fromCore && row.toCore);
                 // Radix mirrors every item into a hidden native <select> keyed by
                 // value, so each option needs its own value even when two
@@ -1051,23 +1322,48 @@ export function LinkDialog({
                 const toValue = toChoices.find((option) => option.label === row.toCore)?.id ?? 'none';
                 return (
                   <Fragment key={row.id}>
-                  {type === 'tube' && index % CORES_PER_TUBE === 0 ? (
-                    <div className="flex items-center gap-2 pt-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                      <span>Tube {tubeOf(index + 1)}</span>
-                      <span className="font-mono text-[8.5px] normal-case tracking-normal">
-                        {tiaCoreLabel(index + 1)} →{' '}
-                        {tiaCoreLabel(index + Math.min(CORES_PER_TUBE, rows.length - index))}
+                  {tube && tube.position === 1 ? (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/60 bg-white/55 px-2 py-1.5 dark:border-white/10 dark:bg-white/[0.04]">
+                      <span
+                        className="size-4 shrink-0 rounded-full border border-white/70 shadow-inner dark:border-white/20"
+                        style={{ backgroundColor: tubeColor(tube.tube) }}
+                        title={`Tube ${tube.tube} colour · TIA ${tubeName(tube.tube)}`}
+                      />
+                      <span className="text-[9.5px] font-semibold uppercase tracking-[0.12em]">
+                        Tube {tube.tube} · {tubeName(tube.tube)}
                       </span>
-                      <span className="h-px flex-1 bg-border/60" />
-                      <span>
-                        {Math.min(CORES_PER_TUBE, rows.length - index)}/{CORES_PER_TUBE} cores
+                      <span className="font-mono text-[8.5px] text-muted-foreground">
+                        {rows
+                          .slice(tube.start, tube.start + tube.size)
+                          .filter((item) => item.fromCore && item.toCore).length}
+                        /{tube.size} in use
                       </span>
+                      <span className="h-px min-w-4 flex-1 bg-border/60" />
+                      <label className="flex items-center gap-1 text-[8.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">
+                        Cores
+                        <input
+                          key={`tube-${tube.tube}-${tube.size}`}
+                          type="number"
+                          min={1}
+                          max={MAX_CORES_PER_TUBE}
+                          defaultValue={tube.size}
+                          onBlur={(event) => resizeTube(tube.tube - 1, event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key !== 'Enter') return;
+                            event.preventDefault();
+                            resizeTube(tube.tube - 1, event.currentTarget.value);
+                          }}
+                          aria-label={`Cores in tube ${tube.tube}`}
+                          className="h-6 w-12 rounded-md border border-border/70 bg-background/80 px-1 text-center font-mono text-[10px] text-foreground outline-none transition focus:border-primary/50"
+                        />
+                      </label>
                       <button
                         type="button"
-                        onClick={() => removeTube(index)}
-                        title={`Delete tube ${tubeOf(index + 1)} and its cores`}
-                        aria-label={`Delete tube ${tubeOf(index + 1)}`}
-                        className="grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition hover:bg-destructive/10 hover:text-destructive active:scale-90"
+                        onClick={() => removeTube(tube.tube - 1)}
+                        disabled={tubeSizes.length <= 1}
+                        title={`Delete tube ${tube.tube} and its cores`}
+                        aria-label={`Delete tube ${tube.tube}`}
+                        className="grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition hover:bg-destructive/10 hover:text-destructive active:scale-90 disabled:pointer-events-none disabled:opacity-40"
                       >
                         <Trash2 className="size-3" />
                       </button>
@@ -1077,14 +1373,14 @@ export function LinkDialog({
                     <span
                       className="size-4 shrink-0 rounded-full border border-white/70 shadow-inner dark:border-white/20"
                       style={{ backgroundColor: row.color }}
-                      title={`${row.label || tiaCoreLabel(index + 1)} colour`}
+                      title={`${row.label || labelInTube(tube?.position ?? index + 1)} colour`}
                     />
                     <input
                       value={row.label}
                       onChange={(event) => updateRow(index, { label: event.target.value })}
                       aria-label={`Core ${index + 1} name`}
-                      placeholder={labelFor(index + 1)}
-                      title={`${tiaCoreLabel(index + 1)} · core ${index + 1} — ${row.fromCore ? `from ${fromCode} ${displayCoreLabel(row.fromCore)}` : 'not connected at the from end'}, ${row.toCore ? `to ${toCode} ${displayCoreLabel(row.toCore)}` : 'not connected at the to end'}`}
+                      placeholder={labelInTube(tube?.position ?? index + 1)}
+                      title={`${tube ? `Tube ${tube.tube} ${tubeName(tube.tube)} · core ${tube.position}` : `Core ${index + 1}`} — ${row.fromCore ? `from ${fromCode} ${displayCoreLabel(row.fromCore)}` : 'not connected at the from end'}, ${row.toCore ? `to ${toCode} ${displayCoreLabel(row.toCore)}` : 'not connected at the to end'}`}
                       className="h-8 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 font-mono text-[10.5px] font-semibold outline-none transition focus:border-primary/40 focus:bg-background"
                     />
                     <Select
@@ -1172,7 +1468,7 @@ export function LinkDialog({
               {rows.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-[11px] text-muted-foreground">
                   {type === 'core'
-                    ? 'Add cores with the button above, or set a core count.'
+                    ? 'Add cores with the button above.'
                     : 'Add a tube with the button above to generate cores.'}
                 </p>
               ) : null}
