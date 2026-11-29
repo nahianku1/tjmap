@@ -258,8 +258,8 @@ export function OnuDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="gpon">GPON</SelectItem>
                   <SelectItem value="epon">EPON</SelectItem>
+                  <SelectItem value="gpon">GPON</SelectItem>
                 </SelectContent>
               </Select>
             </div>
